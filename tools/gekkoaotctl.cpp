@@ -24,6 +24,7 @@
 #include "pipeline_lock.h"
 #include "native_hot_profile.h"
 #include "gecko_dol_overlay.hpp"
+#include "packed_dol.hpp"
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -33,8 +34,16 @@
 #else
 #include <unistd.h>
 #include <spawn.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <sched.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 #include <cerrno>
+#include <climits>
 #include <cstring>
 extern char** environ;
 #endif
@@ -195,6 +204,58 @@ int SpawnArgs(const std::vector<std::string>& args) {
 int Run(const std::string& command) {
   std::cout << "$ " << command << '\n' << std::flush;
   return SpawnArgs(SplitCommandLine(command));
+}
+
+// The bundled `zig cc` opens every input object up front and keeps the handles
+// until the link ends. A DolRecomp LLVM module is thousands of chunk objects
+// (8550 for Serious Sam: Next Encounter), far above the usual 1024 soft
+// RLIMIT_NOFILE, so the module link died with error.ProcessFdQuotaExceeded.
+// Raise the soft limit to the hard limit once at startup; cmake, ninja and
+// zig all inherit it. Returns the effective soft limit (ULLONG_MAX when
+// unlimited, 0 when it cannot be determined or does not apply).
+unsigned long long g_open_file_limit=0;
+unsigned long long RaiseOpenFileLimit() {
+#if defined(_WIN32)
+  return 0;
+#else
+  rlimit limit{};
+  if(getrlimit(RLIMIT_NOFILE,&limit)!=0) return 0;
+  rlim_t target=limit.rlim_max;
+  constexpr rlim_t kCeiling=1048576;
+  if(target==RLIM_INFINITY || target>kCeiling) target=kCeiling;
+#if defined(__APPLE__)
+  // setrlimit() rejects anything above OPEN_MAX on macOS, even when
+  // rlim_max reports RLIM_INFINITY.
+  target=(std::min)(target,static_cast<rlim_t>(OPEN_MAX));
+#endif
+  if(limit.rlim_cur!=RLIM_INFINITY && limit.rlim_cur<target) {
+    rlimit raised=limit;
+    raised.rlim_cur=target;
+    if(setrlimit(RLIMIT_NOFILE,&raised)==0) limit=raised;
+    else std::cerr<<"[gekkoaot] warning: cannot raise the open-file limit ("
+                  <<std::strerror(errno)<<"); keeping "<<limit.rlim_cur<<'\n';
+  }
+  return limit.rlim_cur==RLIM_INFINITY ? (std::numeric_limits<unsigned long long>::max)()
+                                       : static_cast<unsigned long long>(limit.rlim_cur);
+#endif
+}
+
+// Only a warning: linkers that do not hold every object open are unaffected.
+void WarnIfOpenFileLimitTooLow(const fs::path& generated) {
+  if(g_open_file_limit==0) return;
+  std::size_t objects=0;
+  std::error_code ec;
+  fs::recursive_directory_iterator it(generated,fs::directory_options::skip_permission_denied,ec);
+  for(const fs::recursive_directory_iterator end;!ec && it!=end;it.increment(ec)) {
+    const auto extension=it->path().extension().string();
+    if(extension==".o" || extension==".obj") ++objects;
+  }
+  constexpr unsigned long long kReserve=256;
+  if(objects+kReserve<=g_open_file_limit) return;
+  std::cerr<<"[gekkoaot] warning: the module link has "<<objects<<" object files but this process may keep only "
+           <<g_open_file_limit<<" files open. The bundled Zig linker holds every object open and fails with "
+              "ProcessFdQuotaExceeded. Raise the hard limit (for example `ulimit -Hn 1048576` as root, "
+              "LimitNOFILE= in the systemd unit, or /etc/security/limits.conf) and rebuild.\n"<<std::flush;
 }
 
 #ifdef _WIN32
@@ -644,6 +705,35 @@ fs::path GameDol(const Pipeline& p) {
   return p.code_patched_dol.empty() ? p.disc/"sys/main.dol" : p.code_patched_dol;
 }
 
+void PrepareUnpackedDol(Pipeline& p) {
+  // Self-unpacking DOLs expand their code at boot (packed_dol.hpp). Compile
+  // the expanded image instead of the compressed bytes. The overlay is
+  // content-addressed and the original extracted DOL is never modified.
+  const auto original=p.disc/"sys/main.dol";
+  std::ifstream in(original,std::ios::binary);
+  if(!in) return;
+  const std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(in)),{});
+  const auto unpacked=GekkoAOT::Build::PackedDol::Unpack(bytes);
+  if(!unpacked) return;
+  const auto target=p.cache/"unpacked-dols"/p.game_id/FileHash64(original)/"main.dol";
+  std::error_code ec;
+  if(!fs::is_regular_file(target,ec)) {
+    fs::create_directories(target.parent_path());
+    const auto temporary=target.string()+".tmp";
+    {
+      std::ofstream out(temporary,std::ios::binary|std::ios::trunc);
+      if(!out||!out.write(reinterpret_cast<const char*>(unpacked->dol.data()),
+                           static_cast<std::streamsize>(unpacked->dol.size())))
+        throw std::runtime_error("cannot write unpacked DOL overlay");
+    }
+    fs::rename(temporary,target);
+  }
+  p.code_patched_dol=target;
+  std::cout<<"GEKKOAOT_PACKED_DOL_V396=1 blocks="<<unpacked->blocks
+           <<" expanded_bytes="<<unpacked->expanded_bytes<<" head=0x"<<std::hex
+           <<unpacked->head_pointer<<std::dec<<" dol=\""<<target.string()<<"\"\n";
+}
+
 void PrepareCodeCheats(Pipeline& p) {
   // Never mutate the extracted original DOL.  Generate a content-addressed
   // AOT input overlay so enabling/disabling cheats cannot reuse stale LLVM.
@@ -654,7 +744,7 @@ void PrepareCodeCheats(Pipeline& p) {
   if(!fs::is_regular_file(file,ec)) return;
   const auto writes=GekkoAOT::Build::GeckoDol::LoadWrites(file);
   if(writes.empty()) return;
-  const auto original=p.disc/"sys/main.dol";
+  const auto original=GameDol(p);
   std::ifstream in(original,std::ios::binary);
   if(!in) throw std::runtime_error("cannot read original DOL to apply cheats");
   std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(in)),{});
@@ -2093,6 +2183,15 @@ void EnsureSources(Pipeline& p) {
     if(!fs::exists(rel_far_patch))throw std::runtime_error("missing DolRecomp REL far branch patch");
     Require(Run("git -C "+Quote(p.dolrecomp_src)+" apply --check "+Quote(rel_far_patch)),"DolRecomp REL far branch patch check");
     Require(Run("git -C "+Quote(p.dolrecomp_src)+" apply "+Quote(rel_far_patch)),"DolRecomp REL far branch patch");
+
+    // A custom DOL entry may rewrite an instruction of __start before calling
+    // it (Tony Hawk's Pro Skater 3: `bl main` becomes a call to the static
+    // constructor runner). The original word never runs, so the recompiler
+    // applies those constant text stores before analysis.
+    const auto entry_store_patch=p.root / "patches/dolrecomp/gekkoaot-entry-text-stores-v396.patch";
+    if(!fs::exists(entry_store_patch))throw std::runtime_error("missing DolRecomp entry text store patch");
+    Require(Run("git -C "+Quote(p.dolrecomp_src)+" apply --check "+Quote(entry_store_patch)),"DolRecomp entry text store patch check");
+    Require(Run("git -C "+Quote(p.dolrecomp_src)+" apply "+Quote(entry_store_patch)),"DolRecomp entry text store patch");
 
 
 
@@ -3696,6 +3795,14 @@ R"GEKKO(    } else if (webgpu::g_dualSourceBlendingSupported && gekkoaot_allow_d
           "Aurora logic operations patch");
   std::cout << "GEKKOAOT_AURORA_LOGIC_OPS_V2=1 mode=integer-framebuffer-logic\n";
 
+  // GX wrap mode 3 is reserved; hardware treats it like clamp (XIII used to
+  // stop on Aurora's fatal error here).
+  const auto wrap_patch = p.root / "patches/aurora/gekkoaot-wrap-mode-3-v1.patch";
+  Require(Run("git -C " + Quote(p.aurora_src) + " apply --check " + Quote(wrap_patch)),
+          "Aurora wrap mode 3 patch check");
+  Require(Run("git -C " + Quote(p.aurora_src) + " apply " + Quote(wrap_patch)),
+          "Aurora wrap mode 3 patch");
+
   const auto provenance_patch = p.root / "patches/aurora/gekkoaot-copy-provenance-v2.patch";
   bool provenance_patch_enabled = false;
   if (Run("git -C " + Quote(p.aurora_src) + " apply --check " + Quote(provenance_patch)) == 0) {
@@ -4393,7 +4500,7 @@ static void EnsureRelToDolHardBoundariesV213(Pipeline& p) {
 
 fs::path CompileModuleVariant(Pipeline& p,const fs::path& dolrecomp,std::string_view backend,
                               std::string_view policy_tag,const fs::path& static_intercepts,
-                              CompilePlan plan=CompilePlan{},bool force=false) {
+                              CompilePlan plan=CompilePlan{},bool force=false,bool probe=false) {
   const auto codegen_level=EnvUnsigned("GEKKOAOT_LLVM_CODEGEN_LEVEL",2u,0u,3u);
   const auto ir_level=EnvUnsigned("GEKKOAOT_LLVM_IR_LEVEL",3u,0u,3u);
   const auto worker_batch=EnvUnsigned("GEKKOAOT_LLVM_WORKER_BATCH",4u,1u,64u);
@@ -4442,7 +4549,19 @@ fs::path CompileModuleVariant(Pipeline& p,const fs::path& dolrecomp,std::string_
   // module_export.c is host-side dispatch glue, not part of DolRecomp's
   // translated-code cache. Key the final DSO on it explicitly so runtime-only
   // dispatch optimizations relink once without invalidating LLVM translation.
+  // DolRecomp patches change the generated code, but the pinned DolRecomp
+  // revision in the key does not see them. Hash every patch file so a
+  // recompiler fix cannot reuse a module built without it.
+  std::vector<fs::path> dolrecomp_patches;
+  for(const auto& entry:fs::directory_iterator(p.root/"patches/dolrecomp"))
+    if(entry.path().extension()==".patch") dolrecomp_patches.push_back(entry.path());
+  std::sort(dolrecomp_patches.begin(),dolrecomp_patches.end());
+  std::string dolrecomp_patch_hashes;
+  for(const auto& patch:dolrecomp_patches) dolrecomp_patch_hashes+=FileHash64(patch);
   const std::string module_runtime_hash=TextHash64(
+      TextHash64(dolrecomp_patch_hashes) +
+      // The service-token ABI checked by the runtime at module load.
+      FileHash64(p.root/"runtime/sdk/native_services.def") +
       FileHash64(p.root/"runtime/module/module_export.c") +
       FileHash64(p.root/"runtime/module/native_hardware_shims.h") +
       FileHash64(p.root/"runtime/core/native_hardware.h") +
@@ -4610,6 +4729,9 @@ const std::string artifact_key=std::string("v")+GEKKOAOT_VERSION+"-"+
            <<artifact.wstring().size()<<"\n";
 #endif
   const auto module=artifact/("g"+p.game_id+"_recomp"+SharedSuffix());
+  // Tiered compilation: only a build completed by the background optimizer
+  // (main and side modules) is offered to a quick-tier launch.
+  if(probe) return fs::exists(module)&&fs::exists(artifact/"tier-complete")?module:fs::path{};
   if(fs::exists(module)&&!force){std::cout<<"cache hit: native module "<<module<<"\nGEKKOAOT_PROGRESS=93|Native module cache hit\n";return module;}
   fs::create_directories(artifact);
   const auto output=artifact/"dolrecomp-output"; if(force){std::error_code ec;fs::remove_all(output,ec);}
@@ -4798,7 +4920,9 @@ const std::string artifact_key=std::string("v")+GEKKOAOT_VERSION+"-"+
     const auto clang=Env("GEKKOAOT_CLANG",fs::exists(sibling)?sibling.string():"clang");
     cfg += " -DCMAKE_C_COMPILER="+QuoteText(clang);
   }
-  Require(Run(cfg),"game module configure"); Require(Run("cmake --build "+Quote(mb)+" -j"+std::to_string(Jobs())),"game module link");
+  Require(Run(cfg),"game module configure");
+  WarnIfOpenFileLimitTooLow(generated);
+  Require(Run("cmake --build "+Quote(mb)+" -j"+std::to_string(Jobs())),"game module link");
   fs::path built=mb/("g"+p.game_id+"_recomp"+SharedSuffix()); if(!fs::exists(built)){auto x=FindFileRecursive(mb,built.filename().string());if(!x.empty())built=x;}
   if (!fs::exists(built)) throw std::runtime_error("linked game module not found");
   // Cancellation during a large copy must not turn a truncated DSO into a
@@ -4847,8 +4971,10 @@ fs::path EnsureSdkManifest(Pipeline& p,const fs::path&,std::string_view) {
       ";gx-arrays="+Env("GEKKOAOT_NATIVE_GX_ARRAY_SERVICE","1")+
       ";game-library="+Env("GEKKOAOT_GAME_LIBRARY_HLE","1")+
       // Manifests written before the translated game library was removed
-      // list TranslatedLibrary hooks, which the runtime now rejects.
-      ";hooks=fingerprint-v1"+
+      // list TranslatedLibrary hooks, which the runtime now rejects. The
+      // device marker names the last native device service added
+      // (CARDRenameAsync), so older manifests that lack it are rebuilt.
+      ";hooks=fingerprint-v1;device=card-rename-v397"+
       ";resolver="+std::string(kSdkResolverAbi)+
       ";dol="+dol_hash;
   const auto policy_hash=TextHash64(policy);
@@ -5178,7 +5304,7 @@ void LearnCrossGameProfile(Pipeline& p,const fs::path& session_profile,
            <<" local-hash="<<FileHash64(local)<<"\n";
 }
 
-fs::path CompileModule(Pipeline& p,const fs::path& dolrecomp,std::string_view backend,bool force=false) {
+fs::path CompileModule(Pipeline& p,const fs::path& dolrecomp,std::string_view backend,bool force=false,bool probe=false) {
   const auto explicit_hooks=Env("GEKKOAOT_RUN_ARGS");
   const bool has_manual_hooks=explicit_hooks.find("--os-hook")!=std::string::npos ||
                               explicit_hooks.find("--hle-hook")!=std::string::npos;
@@ -5186,7 +5312,7 @@ fs::path CompileModule(Pipeline& p,const fs::path& dolrecomp,std::string_view ba
     std::cerr<<"GEKKOAOT_STATIC_INTERCEPT_AOT_V10=0 reason=manual-runtime-hooks\n";
     p.sdk_manifest.clear();
     return CompileModuleVariant(p,dolrecomp,backend,"perf11-dynamic-hooks",{},
-                                NormalCompilePlan(),force);
+                                NormalCompilePlan(),force,probe);
   }
   const auto manifest=EnsureSdkManifest(p,dolrecomp,backend);
   const auto profile=PgoMergedProfile(p);
@@ -5198,10 +5324,136 @@ fs::path CompileModule(Pipeline& p,const fs::path& dolrecomp,std::string_view ba
              <<"\" hash="<<FileHash64(profile)<<"\n";
     auto plan=PgoCompilePlan(PgoMode::Use,profile);
     return CompileModuleVariant(p,dolrecomp,backend,"perf192-standard-pgo-use",manifest,
-                                plan,force);
+                                plan,force,probe);
   }
   return CompileModuleVariant(p,dolrecomp,backend,"perf35-dynamic-mmio-v281",manifest,
-                              NormalCompilePlan(),force);
+                              NormalCompilePlan(),force,probe);
+}
+
+// ---- Tiered compilation (v397) ----
+// Fast and balanced launches run quickly compiled code (the launcher states
+// about 3x slower than full optimization). After such a session, the full
+// optimization of the same game is compiled in the background at idle
+// priority, and the next launch uses it once it is complete. A foreground
+// launch first stops the background build: it only uses idle time, and
+// resumes later from the LLVM object cache. GEKKOAOT_BACKGROUND_OPTIMIZE=0
+// disables it. POSIX only for now.
+constexpr std::array<const char*,7> kTierEnv{
+    "GEKKOAOT_LLVM_IR_LEVEL","GEKKOAOT_SECONDARY_LLVM_IR_LEVEL","GEKKOAOT_LLVM_CODEGEN_LEVEL",
+    "GEKKOAOT_THINLTO","GEKKOAOT_SECONDARY_THINLTO","GEKKOAOT_PGO_AUTO_USE","GEKKOAOT_SECONDARY_PGO"};
+using TierEnv=std::vector<std::pair<std::string,std::optional<std::string>>>;
+bool BackgroundOptimizeChild() {return Env("GEKKOAOT_BACKGROUND_OPTIMIZE_CHILD")=="1";}
+bool BackgroundOptimizeEnabled(std::string_view backend) {
+#if defined(_WIN32)
+  (void)backend;return false;
+#else
+  return backend=="llvm" && Env("GEKKOAOT_BACKGROUND_OPTIMIZE","1")!="0";
+#endif
+}
+// A quick tier lowers IR or codegen optimization, or turns ThinLTO off.
+bool QuickTier() {
+  const auto ir=Env("GEKKOAOT_LLVM_IR_LEVEL"),cg=Env("GEKKOAOT_LLVM_CODEGEN_LEVEL");
+  return (!ir.empty()&&ir!="3") || (!cg.empty()&&cg<"2") || Env("GEKKOAOT_THINLTO","1")=="0";
+}
+TierEnv SaveTierEnv() {
+  TierEnv saved;
+  for(const auto* name:kTierEnv){const char* v=std::getenv(name);
+    saved.emplace_back(name,v?std::optional<std::string>(v):std::nullopt);}
+  return saved;
+}
+void UnsetEnvValue(const char* name) {
+#ifdef _WIN32
+  _putenv_s(name,"");
+#else
+  unsetenv(name);
+#endif
+}
+void RestoreTierEnv(const TierEnv& saved) {
+  for(const auto& [name,value]:saved){if(value)SetEnvValue(name.c_str(),*value);else UnsetEnvValue(name.c_str());}
+}
+void ApplyFullTierEnv() {for(const auto* name:kTierEnv)UnsetEnvValue(name);}
+fs::path BackgroundOptimizePidFile(const Pipeline& p) {return p.state/"build-locks"/"background-optimize.pid";}
+
+void StopBackgroundOptimizer(const Pipeline& p) {
+#if !defined(_WIN32)
+  const auto file=BackgroundOptimizePidFile(p);
+  long pid=0;{std::ifstream in(file);if(!(in>>pid)||pid<=1)return;}
+  std::error_code ec;
+  // The pid file may be stale: signal only a gekkoaotctl background child.
+  bool ours=kill(pid_t(pid),0)==0;
+  if(ours && fs::exists("/proc/self")) {
+    std::ifstream env("/proc/"+std::to_string(pid)+"/environ",std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(env)),std::istreambuf_iterator<char>());
+    ours=text.find("GEKKOAOT_BACKGROUND_OPTIMIZE_CHILD=1")!=std::string::npos;
+  }
+  if(ours) {
+    kill(-pid_t(pid),SIGTERM);
+    for(int i=0;i<100&&kill(pid_t(pid),0)==0;++i)usleep(100000);
+    if(kill(pid_t(pid),0)==0)kill(-pid_t(pid),SIGKILL);
+    std::cout<<"GEKKOAOT_TIERED_COMPILE_V397=1 action=stop-background pid="<<pid<<"\n";
+  }
+  fs::remove(file,ec);
+#else
+  (void)p;
+#endif
+}
+
+void SpawnBackgroundOptimize(const Pipeline& p) {
+#if !defined(_WIN32)
+  const auto log=p.cache/"modules"/p.game_id/"background-optimize.log";
+  std::error_code ec;
+  // A build that failed is retried only after GekkoAOT itself changed.
+  if(fs::exists(log,ec)) {
+    std::ifstream in(log);const std::string text((std::istreambuf_iterator<char>(in)),std::istreambuf_iterator<char>());
+    if(text.find("[gekkoaot] error")!=std::string::npos &&
+       fs::last_write_time(log,ec)>fs::last_write_time(ExecutablePath(),ec)) {
+      std::cout<<"GEKKOAOT_TIERED_COMPILE_V397=1 action=skip-background reason=previous-failure log=\""<<log.string()<<"\"\n";
+      return;
+    }
+  }
+  fs::create_directories(log.parent_path(),ec);fs::create_directories(BackgroundOptimizePidFile(p).parent_path(),ec);
+  std::vector<std::string> env;
+  for(char** e=environ;*e;++e) {
+    const std::string_view kv(*e);bool drop=kv.starts_with("GEKKOAOT_JOBS=")||kv.starts_with("GEKKOAOT_BACKGROUND_OPTIMIZE_CHILD=");
+    for(const auto* name:kTierEnv)drop|=kv.starts_with(std::string(name)+"=");
+    if(!drop)env.emplace_back(kv);
+  }
+  const unsigned cores=std::max(1u,std::thread::hardware_concurrency());
+  env.emplace_back("GEKKOAOT_BACKGROUND_OPTIMIZE_CHILD=1");
+  env.emplace_back("GEKKOAOT_JOBS="+std::to_string(std::max(1u,cores/2)));
+  std::vector<char*> envp;for(auto& e:env)envp.push_back(e.data());envp.push_back(nullptr);
+  std::string exe=ExecutablePath().string(),compile="compile";
+  std::vector<char*> argv{exe.data(),compile.data(),nullptr};
+  posix_spawn_file_actions_t actions;posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_addopen(&actions,0,"/dev/null",O_RDONLY,0);
+  posix_spawn_file_actions_addopen(&actions,1,log.c_str(),O_WRONLY|O_CREAT|O_TRUNC,0644);
+  posix_spawn_file_actions_adddup2(&actions,1,2);
+  posix_spawnattr_t attributes;posix_spawnattr_init(&attributes);
+#if defined(POSIX_SPAWN_SETSID)
+  posix_spawnattr_setflags(&attributes,POSIX_SPAWN_SETSID);
+#else
+  posix_spawnattr_setflags(&attributes,POSIX_SPAWN_SETPGROUP);posix_spawnattr_setpgroup(&attributes,0);
+#endif
+  pid_t pid=0;
+  const int error=posix_spawn(&pid,exe.c_str(),&actions,&attributes,argv.data(),envp.data());
+  posix_spawn_file_actions_destroy(&actions);posix_spawnattr_destroy(&attributes);
+  if(error!=0){std::cerr<<"[gekkoaot] background optimization not started: "<<std::strerror(error)<<"\n";return;}
+  std::ofstream(BackgroundOptimizePidFile(p))<<pid<<"\n";
+  std::cout<<"GEKKOAOT_TIERED_COMPILE_V397=1 action=start-background pid="<<pid<<" log=\""<<log.string()<<"\"\n";
+#else
+  (void)p;
+#endif
+}
+
+// The background child yields the processor and disk to everything else.
+void LowerBackgroundPriority() {
+#if !defined(_WIN32)
+  (void)setpriority(PRIO_PROCESS,0,19);
+#if defined(__linux__)
+  sched_param param{};(void)sched_setscheduler(0,SCHED_IDLE,&param);
+  (void)syscall(SYS_ioprio_set,1/*IOPRIO_WHO_PROCESS*/,0,(3<<13)/*IOPRIO_CLASS_IDLE*/);
+#endif
+#endif
 }
 
 // profile_generate instruments the side modules for a PGO session;
@@ -5346,6 +5598,13 @@ std::vector<fs::path> BuildSecondaryModules(Pipeline& p,const fs::path& dolrecom
   if(rc!=0 && !thin_env.empty()) {
     std::cout<<"GEKKOAOT_SECONDARY_THINLTO_FALLBACK_V385=1\n";
     rc=Run(cmd.str()+tool.str());
+  }
+  // Fast mode (IR level 0) can turn a large REL into more than 2 GiB of x86
+  // code (Sonic Riders, MGS: The Twin Snakes), which no longer links with
+  // 32-bit relocations. Optimised IR is several times smaller.
+  if(rc!=0 && EnvUnsigned("GEKKOAOT_SECONDARY_LLVM_IR_LEVEL",2u,0u,3u)==0u) {
+    std::cout<<"GEKKOAOT_SECONDARY_IR_FALLBACK_V396=1 ir=1 reason=link-failed-at-ir0\n";
+    rc=Run(cmd.str()+QuoteText("GEKKOAOT_SECONDARY_LLVM_IR_LEVEL=1")+" "+tool.str());
   }
   Require(rc,"secondary executable AOT build");
 
@@ -5822,6 +6081,8 @@ int main(int argc,char** argv) {
       return 0;
     }
 
+    g_open_file_limit=RaiseOpenFileLimit();
+    if(BackgroundOptimizeChild())LowerBackgroundPriority();
     const auto root=Root();
     ConfigureBundledToolchain(root);
     if(action=="clean") {
@@ -5853,6 +6114,9 @@ int main(int argc,char** argv) {
     if(!fs::exists(image)) throw std::runtime_error("game source does not exist: "+image.string());
 
     Pipeline p(image);
+    // A foreground request owns the machine: stop a background optimizer
+    // before taking any lock it may hold.
+    if(!BackgroundOptimizeChild())StopBackgroundOptimizer(p);
     GekkoAOT::Build::PipelineLock pipeline_lock(p.state);
     const std::string backend=Env("GEKKOAOT_BACKEND","llvm");
     if(backend!="c"&&backend!="llvm") throw std::runtime_error("GEKKOAOT_BACKEND must be c or llvm");
@@ -5892,6 +6156,7 @@ int main(int argc,char** argv) {
       return 0;
     }
 
+    PrepareUnpackedDol(p);
     PrepareCodeCheats(p);
     GekkoAOT::Build::PipelineLock game_lock(p.state/"build-locks"/("game-"+TextHash64(p.game_id)));
 
@@ -5901,15 +6166,57 @@ int main(int argc,char** argv) {
     }
     if(action=="pgo") return TrainPgo(p,image,dolrecomp,bridge);
 
+    const bool quick_tier=!BackgroundOptimizeChild()&&QuickTier()&&BackgroundOptimizeEnabled(backend);
+    bool optimized_tier=false;
+    if(quick_tier) {
+      const auto saved=SaveTierEnv();ApplyFullTierEnv();
+      const auto optimized=CompileModule(p,dolrecomp,backend,false,true);
+      if(!optimized.empty()) {
+        optimized_tier=true;
+        std::cout<<"GEKKOAOT_TIERED_COMPILE_V397=1 action=use-optimized module=\""<<optimized.string()<<"\"\n"
+                 <<"GEKKOAOT_PROGRESS=90|Using the fully optimized build\n";
+      } else RestoreTierEnv(saved);
+    }
     const auto module=CompileModule(p,dolrecomp,backend,false);
-    const auto secondary_modules=BuildSecondaryModules(p,dolrecomp);
+    auto secondary_modules=BuildSecondaryModules(p,dolrecomp);
+    if(BackgroundOptimizeChild()) {
+      // Launch metadata belongs to the foreground run. Mark the build usable
+      // only now that the main and every side module are complete.
+      std::ofstream(module.parent_path()/"tier-complete")<<"v397\n";
+      std::error_code ec;fs::remove(BackgroundOptimizePidFile(p),ec);
+      std::cout<<"GEKKOAOT_TIERED_COMPILE_V397=1 action=background-complete module=\""<<module.string()<<"\"\n";
+      return 0;
+    }
     WriteAotLaunchMetadata(p,image,module,bridge,secondary_modules);
     game_lock.Release();
     disc_lock.Release();
     if(action=="compile") return 0;
     if(action=="run") {
-      // Headless campaigns: a graceful stop (atexit handlers, profile flush).
-      return RunGame(p,image,module,bridge,secondary_modules,fs::path(Env("GEKKOAOT_RUN_STOP_FILE")));
+      // A run that reaches a module assembled at run time (no disc file)
+      // captures it (runner.cpp). Compile the capture and start again.
+      const auto captured=p.cache/"secondary-aot"/p.game_id/"runtime-captured";
+      SetEnvValue("GEKKOAOT_RUNTIME_CAPTURE_DIR",captured.string());
+      auto captures=[&]{
+        std::size_t n=0; std::error_code ec;
+        if(fs::is_directory(captured,ec))
+          for(const auto& entry:fs::directory_iterator(captured,ec))
+            n+=entry.path().extension()==".dol";
+        return n;
+      };
+      for(int attempt=0;;++attempt) {
+        const auto before=captures();
+        // Headless campaigns: a graceful stop (atexit handlers, profile flush).
+        const int rc=RunGame(p,image,module,bridge,secondary_modules,fs::path(Env("GEKKOAOT_RUN_STOP_FILE")));
+        if(attempt>=2||captures()==before) {
+          if(quick_tier && !optimized_tier)SpawnBackgroundOptimize(p);
+          return rc;
+        }
+        std::cout<<"GEKKOAOT_RUNTIME_CAPTURE_REBUILD_V396=1 attempt="<<attempt+1<<"\n"
+                 <<"GEKKOAOT_STAGE=compile\nGEKKOAOT_PROGRESS=95|Compiling code loaded at run time\n"<<std::flush;
+        GekkoAOT::Build::PipelineLock relaunch_lock(p.state/"build-locks"/("game-"+TextHash64(p.game_id)));
+        secondary_modules=BuildSecondaryModules(p,dolrecomp);
+        WriteAotLaunchMetadata(p,image,module,bridge,secondary_modules);
+      }
     }
     throw std::runtime_error("unknown action: "+action);
   } catch(const std::exception& e) {

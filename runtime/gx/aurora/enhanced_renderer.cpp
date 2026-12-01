@@ -301,6 +301,48 @@ void ensure_pipelines(bool msaa) {
                      {0, 2, 3}, msaa);
   }
 }
+// Per-frame Dawn object creation on the render path: every pass used to
+// create one bind group and up to three texture views each frame. Views are
+// cached per texture and bind groups per exact resource set. A cached object
+// holds references to its resources, so a handle cannot be reused for another
+// object while it is cached (no false hit). Both caches are bounded.
+// GEKKOAOT_ENHANCED_BINDGROUP_CACHE=0 creates them every frame as before.
+bool bind_cache_enabled(){static const bool v=[]{const char* e=std::getenv("GEKKOAOT_ENHANCED_BINDGROUP_CACHE");return !(e&&std::string_view(e)=="0");}();return v;}
+// Entries unused for this many lookups (a few seconds) are dropped, so pooled
+// textures that were evicted are released instead of kept alive by the cache.
+constexpr std::uint64_t BindCacheExpiry=4096;
+std::uint64_t bindCacheClock=0;
+template<class Map> void expire(Map& map){
+  if((++bindCacheClock&255u)!=0u)return;
+  for(auto it=map.begin();it!=map.end();)it=bindCacheClock-it->second.used>BindCacheExpiry?map.erase(it):std::next(it);
+}
+struct CachedView{wgpu::TextureView view;std::uint64_t used=0;};
+std::unordered_map<WGPUTexture,CachedView> cachedViews;
+wgpu::TextureView default_view(const wgpu::Texture& texture){
+  if(!bind_cache_enabled()||!texture)return texture.CreateView();
+  expire(cachedViews);
+  auto& entry=cachedViews[texture.Get()];
+  if(!entry.view)entry.view=texture.CreateView();
+  entry.used=bindCacheClock;
+  return entry.view;
+}
+struct BindKeyHash{std::size_t operator()(const std::vector<std::uintptr_t>& k)const noexcept{
+  std::size_t h=1469598103934665603ull;for(auto v:k)h=(h^std::size_t(v))*1099511628211ull;return h;}};
+struct CachedBindGroup{wgpu::BindGroup group;std::uint64_t used=0;};
+std::unordered_map<std::vector<std::uintptr_t>,CachedBindGroup,BindKeyHash> cachedBindGroups;
+wgpu::BindGroup cached_bind_group(const wgpu::BindGroupDescriptor& desc){
+  if(!bind_cache_enabled())return webgpu::g_device.CreateBindGroup(&desc);
+  expire(cachedBindGroups);
+  std::vector<std::uintptr_t> key;key.reserve(2+desc.entryCount*5);
+  key.push_back(std::uintptr_t(desc.layout.Get()));key.push_back(desc.entryCount);
+  for(std::size_t i=0;i<desc.entryCount;++i){const auto& e=desc.entries[i];
+    key.insert(key.end(),{std::uintptr_t(e.binding),std::uintptr_t(e.buffer.Get()),std::uintptr_t(e.offset),
+                          std::uintptr_t(e.size),std::uintptr_t(e.textureView.Get())});}
+  auto& entry=cachedBindGroups[key];
+  if(!entry.group)entry.group=webgpu::g_device.CreateBindGroup(&desc);
+  entry.used=bindCacheClock;
+  return entry.group;
+}
 // Copy textures lack CopySrc: the fallback renders the original into the twin.
 std::unordered_map<int,Pipeline> passthroughPipelines;
 void blit_original(const wgpu::CommandEncoder& encoder,const TextureRef& source,const TextureRef& target) {
@@ -333,13 +375,13 @@ void draw(const wgpu::CommandEncoder &encoder, const Pipeline &pipe,
                              ? pass.resolveTarget->sampleTextureView
                              : pass.copySourceView;
     else if (binding == 2)
-      item.textureView = pass.copySourceNormalTexture.CreateView();
+      item.textureView = default_view(pass.copySourceNormalTexture);
     else if (binding == 3)
-      item.textureView = pass.copySourceCaptureTexture.CreateView();
+      item.textureView = default_view(pass.copySourceCaptureTexture);
     else if (binding == 4)
       item.textureView = entry.depth.view;
     else if (binding == 6)
-      item.textureView = pass.copySourceContributionTexture.CreateView();
+      item.textureView = default_view(pass.copySourceContributionTexture);
     else if (binding == 7)
       item.textureView = shadow::cascade_view(pass);
     else if (binding == 8)
@@ -355,7 +397,7 @@ void draw(const wgpu::CommandEncoder &encoder, const Pipeline &pipe,
                                  .layout = pipe.layout,
                                  .entryCount = count,
                                  .entries = b.data()};
-  auto bg = webgpu::g_device.CreateBindGroup(&desc);
+  auto bg = cached_bind_group(desc);
   const std::string_view name(label);
   const unsigned operation=name=="Enhanced depth"?0:name=="Enhanced AO/contact"?1:
     name=="Enhanced bilateral X"?2:name=="Enhanced bilateral Y"?3:
@@ -383,11 +425,11 @@ void resolve_particle_sources(const wgpu::CommandEncoder& encoder,const detail::
     wgpu::BindGroupEntry{.binding=0,.buffer=detail::resources().uniformBuffer,.size=sizeof(Params)},
     wgpu::BindGroupEntry{.binding=1,.textureView=pass.resolveTarget?pass.resolveTarget->sampleTextureView:pass.copySourceView},
     wgpu::BindGroupEntry{.binding=4,.textureView=entry.depth.view},
-    wgpu::BindGroupEntry{.binding=6,.textureView=pass.copySourceContributionTexture.CreateView()},
+    wgpu::BindGroupEntry{.binding=6,.textureView=default_view(pass.copySourceContributionTexture)},
     wgpu::BindGroupEntry{.binding=11,.buffer=emitterHistory,.size=8192},
     wgpu::BindGroupEntry{.binding=12,.buffer=entry.emitterLights,.size=256}};
   const wgpu::BindGroupDescriptor bd{.label="Particle radiance resolve",.layout=emitterLayout,.entryCount=bindings.size(),.entries=bindings.data()};
-  const auto group=webgpu::g_device.CreateBindGroup(&bd);
+  const auto group=cached_bind_group(bd);
   const wgpu::ComputePassDescriptor pd{.label="Particle radiance resolve",.timestampWrites=measurement::timestamps(9)};
   auto compute=encoder.BeginComputePass(&pd);compute.SetPipeline(emitterP);
   const uint32_t offset=pass.enhancedUniformRange.offset;
@@ -1095,6 +1137,7 @@ void seal_body(detail::RenderPass &pass) {
   // receiver's own view depth.
   p.gi={settings.gi?settings.gi_strength:0.f,6.f*settings.ao_radius,quality==3?6.f:4.f,quality==3?8.f:4.f};
   p.dof={settings.dof_quality?settings.dof_strength:0.f,settings.dof_focus,settings.dof_quality==2?24.f:12.f,0.f};
+  p.atmosphere={settings.godray_strength,settings.fog_strength,0.f,0.f};
   p.ssr={settings.ssr?settings.ssr_strength:0.f,1.f,quality==3?32.f:16.f,settings.surface_specular};
   p.emission_style={settings.particle_light_radius,.7f,5.f,0.f};
   if(settings.particle_lights && particleEmitterEpoch==captureEpoch){
@@ -1585,7 +1628,7 @@ void encode(const wgpu::CommandEncoder &encoder,
     measurement::finish(encoder,pass.enhancedUniformRange.offset,
       pass.resolveTarget?pass.resolveTarget->sampleTextureView:pass.copySourceView,
       pass.enhancedAlias?pass.enhancedAlias->attachmentTextureView:e.output.view,
-      e.depth.view,pass.copySourceNormalTexture.CreateView(),e.blurY.view,e.emitterLights);
+      e.depth.view,default_view(pass.copySourceNormalTexture),e.blurY.view,e.emitterLights);
   }
   if(pass.enhancedAlias){
     if(!composed)alias_fallback();

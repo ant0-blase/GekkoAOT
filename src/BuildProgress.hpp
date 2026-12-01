@@ -1,4 +1,5 @@
 #pragma once
+#include <QRegularExpression>
 #include <QString>
 
 // Keep compiler output in Details. The launcher shows stable, readable phases.
@@ -18,6 +19,13 @@ inline QString buildProgressLabel(const QString &detail) {
     return "Preparing build";
   if (text.contains("link"))
     return "Finishing build";
+  // LLVM chunk emission carries a done/total counter: keep it visible.
+  if (text.contains("aot blocks")) {
+    static const QRegularExpression counter(R"((\d+)\s*/\s*(\d+))");
+    const auto chunks = counter.match(detail);
+    if (chunks.hasMatch())
+      return QString("Compiling game · %1/%2 chunks").arg(chunks.captured(1), chunks.captured(2));
+  }
   if (text.contains("aot blocks") || text.contains("compil") ||
       text.contains("module"))
     return "Compiling game";

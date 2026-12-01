@@ -144,7 +144,13 @@ int main(int argc, char** argv) {
           return Fnv1a(dol.data()+off,size);
         }
       }
-      throw std::runtime_error("chunk is not contained in one DOL section");
+      // Code linked away from its DOL load address (v396: a data section
+      // copied at run time and executed through the game's page table) has
+      // no file bytes at its link address. Hash 0 leaves the chunk unchecked.
+      static unsigned unchecked = 0;
+      if (unchecked++ == 0)
+        std::cout << "GEKKOAOT_MODULE_META_UNCHECKED_CHUNK_V396=1 first=0x" << std::hex << r.start << std::dec << '\n';
+      return std::uint64_t{0};
     };
 
     std::ofstream out(argv[4], std::ios::binary|std::ios::trunc);

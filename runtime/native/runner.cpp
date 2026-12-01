@@ -379,6 +379,79 @@ std::optional<Options> ParseOptions(int argc, char** argv) {
   return options;
 }
 
+
+// Runtime capture of a linked module the build could not see (v396). Some
+// titles assemble their main REL at run time from hidden, obfuscated disc
+// data (F-Zero GX: fze.sample.rel builds module 1 and returns its entry).
+// When execution reaches such a module, write its linked sections as a
+// fixed-address DOL. The next build compiles it as a secondary image (live
+// instruction hashes still gate it) and gekkoaotctl relaunches the game.
+template <class Memory>
+void CaptureLinkedModule(const Memory& memory, std::uint32_t pc) {
+  const char* dir = std::getenv("GEKKOAOT_RUNTIME_CAPTURE_DIR");
+  if (!dir || !*dir) return;
+  auto read = [&](std::uint32_t address, std::uint32_t* out) { return memory.Read32(address, out); };
+  std::uint32_t module = 0;
+  if (!read(0x800030c8u, &module)) return;
+  for (unsigned guard = 0; module && guard < 256; ++guard) {
+    std::uint32_t id = 0, next = 0, count = 0, table = 0;
+    if (!read(module, &id) || !read(module + 4u, &next) || !read(module + 12u, &count) ||
+        !read(module + 16u, &table) || count == 0u || count > 64u)
+      return;
+    if (table < 0x80000000u) table += module;
+    struct Section { std::uint32_t address, size; bool exec; };
+    std::vector<Section> sections;
+    bool contains = false;
+    for (std::uint32_t i = 0; i < count; ++i) {
+      std::uint32_t offset = 0, size = 0;
+      if (!read(table + i * 8u, &offset) || !read(table + i * 8u + 4u, &size)) return;
+      const std::uint32_t address = offset & ~1u;
+      if (!address || !size) continue;  // empty or BSS
+      if (address < 0x80000000u || std::uint64_t(address) + size > 0x81800000ull) return;
+      const bool exec = (offset & 1u) != 0u;
+      if (exec && pc >= address && pc < address + size) contains = true;
+      sections.push_back({address, size, exec});
+    }
+    if (contains) {
+      std::vector<std::uint8_t> dol(0x100, 0);
+      auto put = [&](std::size_t at, std::uint32_t v) {
+        dol[at] = std::uint8_t(v >> 24); dol[at + 1] = std::uint8_t(v >> 16);
+        dol[at + 2] = std::uint8_t(v >> 8); dol[at + 3] = std::uint8_t(v);
+      };
+      unsigned text = 0, data = 7;
+      std::uint64_t hash = 1469598103934665603ull;
+      for (const auto& section : sections) {
+        const unsigned index = section.exec ? text++ : data++;
+        if ((section.exec && index >= 7u) || (!section.exec && index >= 18u)) return;
+        const auto* bytes = memory.Resolve(section.address, section.size);
+        if (!bytes) return;
+        put(index * 4u, std::uint32_t(dol.size()));
+        put(0x48 + index * 4u, section.address);
+        put(0x90 + index * 4u, section.size);
+        dol.insert(dol.end(), bytes, bytes + section.size);
+        while (dol.size() % 32u) dol.push_back(0);
+        for (std::uint32_t k = 0; k < section.size; ++k) { hash ^= bytes[k]; hash *= 1099511628211ull; }
+      }
+      put(0xe0, pc);
+      std::error_code ec;
+      std::filesystem::create_directories(dir, ec);
+      char name[96];
+      std::snprintf(name, sizeof(name), "module-%u-%016llx.dol", id,
+                    static_cast<unsigned long long>(hash));
+      const auto path = std::filesystem::path(dir) / name;
+      if (!std::filesystem::exists(path, ec)) {
+        const auto temporary = path.string() + ".tmp";
+        std::ofstream(temporary, std::ios::binary)
+            .write(reinterpret_cast<const char*>(dol.data()), std::streamsize(dol.size()));
+        std::filesystem::rename(temporary, path, ec);
+      }
+      std::cout << "GEKKOAOT_RUNTIME_MODULE_CAPTURE_V396=1 module=" << id << " pc=0x" << std::hex << pc
+                << std::dec << " sections=" << sections.size() << " path=\"" << path.string() << "\"\n";
+      return;
+    }
+    module = next;
+  }
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -712,6 +785,8 @@ int main(int argc, char** argv) {
                 << " policy=flush-before-renderer-teardown\n" << std::flush;
       if (profile_rc != 0) return 10;
     }
+    if (result.status == GekkoAOT::Native::RunStatus::UncompiledAddress)
+      CaptureLinkedModule(runtime.Memory(), result.program_counter);
     // Diagnostic: the guest's main memory as the run ended, for offline analysis.
     if (const char* dump = std::getenv("GEKKOAOT_CRASH_DUMP"); dump && *dump) {
       constexpr std::uint32_t kMem1Bytes = 0x01800000u;

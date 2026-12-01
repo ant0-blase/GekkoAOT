@@ -1,0 +1,14 @@
+diff -ruN a/lib/gfx/texture.cpp b/lib/gfx/texture.cpp
+--- a/lib/gfx/texture.cpp	2026-11-05 16:04:27.707752375 +0100
++++ b/lib/gfx/texture.cpp	2026-11-05 16:04:27.710779257 +0100
+@@ -57,7 +57,9 @@
+ 
+ wgpu::AddressMode wgpu_address_mode(GXTexWrapMode mode) {
+   switch (mode) {
+-    DEFAULT_FATAL("invalid wrap mode {}", underlying(mode));
++  default:
++    // The reserved wrap mode 3 behaves like clamp on hardware (XIII sets it).
++    return wgpu::AddressMode::ClampToEdge;
+   case GX_CLAMP:
+     return wgpu::AddressMode::ClampToEdge;
+   case GX_REPEAT:

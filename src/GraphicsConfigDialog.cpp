@@ -384,6 +384,8 @@ int editGraphicsOptions(QWidget *parent, GraphicsOptions &options, bool running,
     QObject::connect(dofQuality,&QComboBox::currentIndexChanged,&dialog,[&](int v){draft.image.dof_quality=std::uint32_t(v);if(!refreshing)draft.preset="custom";changed();});
     slider(scene,"Depth of field strength",draft.image.dof_strength,0,1,"dofStrength",false);
     slider(scene,"Focus distance (lens units)",draft.image.dof_focus,1,500,"dofFocus",false);
+    slider(scene,"God rays",draft.image.godray_strength,0,4,"godrayStrength",false);
+    slider(scene,"Atmospheric haze",draft.image.fog_strength,0,3,"fogStrength",false);
     auto *sunPreset = new QComboBox;
     sunPreset->setObjectName("sunPreset");
     sunPreset->addItems({"Neutral daylight", "Warm daylight", "Overcast", "Golden hour"});

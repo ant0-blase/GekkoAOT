@@ -10,7 +10,7 @@ struct Params { views:array<ViewParams,15>, depth: vec4f,
                 env_sun: vec4f, env_sun_color: vec4f, env_sky: vec4f, env_ground: vec4f, env_up: vec4f,
                 csm: array<mat4x4f,2>, csm_params: array<vec4f,2>, csm_info: vec4f,
                 gi: vec4f, ssr: vec4f, dof: vec4f, emission:vec4f, emission_style:vec4f,
-                emitters:array<vec4f,64>, emitter_views:array<vec4f,64>, emitter_colors:array<vec4f,64> };
+                emitters:array<vec4f,64>, emitter_views:array<vec4f,64>, emitter_colors:array<vec4f,64>, atmosphere:vec4f };
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var color: texture_2d<f32>;
 @group(0) @binding(2) var normals: texture_2d<f32>;
@@ -206,8 +206,13 @@ fn cascade_debug(pos:vec3f,n:vec3f,id:u32)->vec4f {
     let direction=normalize(light+tangent*(jitter-.5)*p.quality.z*.1);
     // A contact visibility correction applies only on the side facing this
     // light. A ray behind the receiver cannot shade its front-facing color.
+    // Soft contact occlusion: the strongest weighted blocker along the ray,
+    // not a binary first hit. Steps are denser near the receiver (quadratic
+    // spacing), where contact detail lives; far hits fade out smoothly.
+    var occlusion=0.;
     for(var j=1u;j<=32u;j++){if(j>count || dot(n,direction)<=0.){break;}
-      let distance_view=shadow_distance*(f32(j)+jitter*.25)/f32(count);
+      let t=(f32(j)-.5+(jitter-.5)*.9)/f32(count);
+      let distance_view=shadow_distance*max(t*t,.002);
       let candidate=pos+n*thickness*.5+direction*distance_view;
       if(candidate.z>=-.0001*scale){break;}
       let clip=vec4f(candidate,1.)*view.projection;if(clip.w<=0.){break;}
@@ -225,9 +230,13 @@ fn cascade_debug(pos:vec3f,n:vec3f,id:u32)->vec4f {
       if(dot(surface_delta,n)<=receiver_error){continue;}
       let gap=-candidate.z-sample_z;
       if(sample_z>0. && gap>thickness*.05 && gap<thickness){
-        shadow=1.-shadow_weight*p.effects.z*(1.-distance_view/shadow_distance)*(1.-smoothstep(thickness*.5,thickness,gap));break;
+        let falloff=1.-smoothstep(.5,1.,distance_view/shadow_distance);
+        let solid=(1.-smoothstep(thickness*.5,thickness,gap))*smoothstep(thickness*.05,thickness*.12,gap);
+        occlusion=max(occlusion,min(1.,falloff*solid*1.3));
+        if(occlusion>.98){break;}
       }
     }
+    shadow=1.-shadow_weight*p.effects.z*occlusion;
   }
   if(u32(p.depth.x)==9u){return cascade_debug(pos,n,id);}
   return vec4f(ambient,shadow,cascade_visibility(pos,n,id),1.);
@@ -430,6 +439,51 @@ fn environment_factor(n:vec3f,ao:f32,shadow:f32,sun_visibility:f32)->vec3f {
   return max(mix(base,(sky*p.env_sky.w+sun*p.env_sun.w)/total,p.env_sun_color.w),base*.45);
 }
 // Highlight shoulder for brightened receivers: values below .75 are exact.
+// Haze color: mean color along the top of the camera viewport.
+fn horizon_color(id:u32)->vec3f {
+  let v=p.views[id-1u].viewport;var sum=vec3f(0.);
+  for(var i=0u;i<8u;i++){
+    sum+=color_at(vec2i(v.xy+vec2f(v.z*(f32(i)+.5)/8.,v.w*.06)));
+  }
+  return sum/8.;
+}
+// Screen position of the sun for camera `id` (z<0: behind the camera).
+fn sun_screen(id:u32)->vec3f {
+  let view=p.views[id-1u];
+  let clip=vec4f(p.env_sun.xyz*1000.,1.)*view.projection;
+  if(clip.w<=0.){return vec3f(0.,0.,-1.);}
+  let uv=clip.xy/clip.w*vec2f(.5,-.5)+.5;
+  return vec3f(view.viewport.xy+uv*view.viewport.zw,1.);
+}
+// Light shafts: bright pixels between the pixel and the sun scatter towards
+// the camera (classic screen-space light scattering).
+fn god_rays(q:vec2i,id:u32)->vec3f {
+  if(p.atmosphere.x<=0. || p.env_sun_color.w<=0. || p.env_sun.w<=0.){return vec3f(0.);}
+  let sun=sun_screen(id);if(sun.z<0.){return vec3f(0.);}
+  let view=p.views[id-1u];let origin=vec2f(q);
+  let span=sun.xy-origin;let reach=length(span)/max(view.viewport.z,view.viewport.w);
+  var light=vec3f(0.);let jitter=noise(q+vec2i(17,3));
+  for(var i=0u;i<16u;i++){
+    let t=(f32(i)+jitter)/16.;
+    let at=vec2i(origin+span*t*.85);
+    if(any(vec2f(at)<view.viewport.xy) || any(vec2f(at)>=view.viewport.xy+view.viewport.zw)){continue;}
+    let c=color_at(at);
+    light+=c*smoothstep(.45,.85,luminance(c))*(.4+.6*t);
+  }
+  let falloff=exp(-reach*1.4);
+  return light/16.*falloff*p.env_sun_color.w*.55*p.atmosphere.x;
+}
+// First-person weapon camera: the active lens with the nearest near plane
+// when the pass draws with two or more cameras (MoH: arms and rifle).
+fn is_viewmodel(id:u32)->bool {
+  let own=camera_scale(id);var others=0u;
+  for(var j=0u;j<15u;j++){
+    if(j+1u==id || p.views[j].viewport.z<=0.){continue;}
+    others+=1u;
+    if(camera_scale(j+1u)<=own){return false;}
+  }
+  return others>0u;
+}
 fn shoulder(x:vec3f)->vec3f {
   return select(x,.75+.25*(1.-exp(-(x-.75)/.25)),x>vec3f(.75));
 }
@@ -653,7 +707,20 @@ fn depth_of_field(frag:vec2f,q:vec2i,z:f32,id:u32,original:vec4f)->vec4f {
 )WGSL"
     R"WGSL(    // at grazing angles on smooth surfaces, only on the receiver's share.
     let v=-normalize(position_at(q,z));
-    let rough=clamp(surface_roughness_at(q),.08,1.);
+    var rough=clamp(surface_roughness_at(q),.08,1.);
+    // Weapon materials: gun metal (grey, unsaturated) is a smooth metal whose
+    // reflection takes its own albedo color (steel stays dark, it does not
+    // turn white); saturated wood is a lightly varnished dielectric.
+    var metal=0.;var tint=vec3f(1.);var cap=vec3f(10.);
+    if(is_viewmodel(id)){
+      let albedo=original.rgb;let hi=max(albedo.r,max(albedo.g,albedo.b));let lo=min(albedo.r,min(albedo.g,albedo.b));
+      let sat=(hi-lo)/max(hi,.001);
+      metal=(1.-smoothstep(.12,.3,sat))*smoothstep(.02,.08,hi);
+      let varnish=smoothstep(.3,.5,sat)*(1.-metal)*smoothstep(.05,.15,hi);
+      rough=mix(rough,mix(.5,.28,metal),max(metal,varnish));
+      tint=mix(vec3f(1.),albedo*1.6,metal);
+      cap=vec3f(mix(.25,.3,metal));
+    }
     let share=clamp(dot(opaque,vec3f(1.))/max(dot(original.rgb,vec3f(1.)),.0001),0.,1.);
     let ndv=max(dot(n,v),.001);
     var response=vec3f(0.);
@@ -663,16 +730,31 @@ fn depth_of_field(frag:vec2f,q:vec2i,z:f32,id:u32,original:vec4f)->vec4f {
       let a=rough*rough;let a2=a*a;let d=ndh*ndh*(a2-1.)+1.;
       let k=(rough+1.)*(rough+1.)*.125;
       let visibility=.25/max((ndl*(1.-k)+k)*(ndv*(1.-k)+k),.001);
-      let highlight=min(a2/(3.14159265*d*d)*fresnel(max(dot(v,h),0.))*visibility*ndl,4.);
-      response+=p.env_sun_color.rgb*highlight*value.y*value.z;
+      let highlight=min(a2/(3.14159265*d*d)*fresnel(max(dot(v,h),0.))*visibility*ndl,mix(4.,1.5,metal));
+      response+=p.env_sun_color.rgb*highlight*value.y*value.z*tint;
     }
     let sky_tint=mix(p.env_ground.rgb,p.env_sky.rgb,dot(reflect(-v,n),p.env_up.xyz)*.5+.5);
     let smoothness=(1.-rough)*(1.-rough);
-    response+=mix(vec3f(1.),sky_tint,p.env_ground.w)*fresnel(ndv)*smoothness*value.x*.5;
-    lit+=response*p.ssr.w*share;
+    // Metals reflect at normal incidence too, in their own color.
+    let reflectance=mix(fresnel(ndv),.3+.7*fresnel(ndv),metal);
+    response+=mix(vec3f(1.),sky_tint,p.env_ground.w)*tint*reflectance*smoothness*value.x*.5;
+    lit+=min(response*p.ssr.w*share,cap);
   }
   if(mode==11u){return vec4f(bounce,original.a);}
   if(mode==12u){return vec4f(mirror.rgb*mirror.a,original.a);}
+  if(p.env_sun_color.w>0.){
+    // Aerial perspective towards the colors at the top of the view.
+    if(p.atmosphere.y>0.){
+      let view=p.views[id-1u];
+      let ndc0=vec4f(0.,0.,0.,1.)*view.inverse;let ndc1=vec4f(0.,0.,1.,1.)*view.inverse;
+      let d0=abs(ndc0.z/ndc0.w);let d1=abs(ndc1.z/ndc1.w);
+      let clip_near=max(min(d0,d1),1e-6);let clip_far=max(max(d0,d1),clip_near*1.001);
+      let depth_position=log(max(z,clip_near)/clip_near)/log(clip_far/clip_near);
+      let haze=clamp(smoothstep(.38,.85,depth_position)*.6*p.env_sun_color.w*p.atmosphere.y,0.,.95);
+      lit=mix(lit,horizon_color(id),haze);
+    }
+    lit+=god_rays(q,id);
+  }
   if(p.env_sun_color.w<=0. && p.gi.x<=0. && p.emission.y<=0.){return vec4f(lit,original.a);}
   return vec4f(select(lit,original.rgb+shoulder(lit)-shoulder(original.rgb),lit>original.rgb),original.a);
 }

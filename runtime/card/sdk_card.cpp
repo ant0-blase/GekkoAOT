@@ -397,6 +397,44 @@ int SdkCard::Delete(int file) {
   UpdateMetadata(true);
   return result_ = Ready;
 }
+// Same checks and order as the SDK: names first, then the owning game's
+// directory (old must exist, new must not), then write permission. Only the
+// entry name and time change; the BAT and file blocks are untouched.
+int SdkCard::Rename(std::span<const std::uint8_t> from,
+                    std::span<const std::uint8_t> to, std::uint32_t time) {
+  if (from.empty() || to.empty() || from[0] == 255 || to[0] == 255)
+    return Fatal;
+  if (from.size() > 32 || to.size() > 32)
+    return NameTooLong;
+  if (!mounted_)
+    return NoCard;
+  if (pending_)
+    return Busy;
+  int old = -1, clash = -1;
+  for (unsigned f = 0; f < Files; ++f) {
+    const auto *e = Entry(f);
+    if (e[0] == 255 || !(unrestricted_ || std::equal(disk_.begin(), disk_.end(), e)))
+      continue;
+    if (NameEqual(e + 8, from))
+      old = int(f);
+    if (NameEqual(e + 8, to))
+      clash = int(f);
+  }
+  if (old < 0)
+    return NoFile;
+  if (clash >= 0)
+    return Exists;
+  const int r = Access(old, true);
+  if (r < 0)
+    return r;
+  Begin();
+  auto *e = Entry(old);
+  std::fill_n(e + 8, 32, 0);
+  std::copy(to.begin(), to.end(), e + 8);
+  P32(e + 40, time);
+  UpdateMetadata();
+  return result_ = Ready;
+}
 void SdkCard::SetTimestamp(int file, std::uint32_t seconds) {
   if (transaction_ && file >= 0 && file < int(Files)) {
     P32(Entry(file) + 40, seconds);

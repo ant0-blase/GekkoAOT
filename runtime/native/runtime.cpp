@@ -1073,6 +1073,13 @@ void HostRuntime::RegisterSimpleHle(SimpleHleKind kind, std::uint32_t address) {
     if(const auto* code=memory_.Resolve(address,512))
       devices_.pad_analog_sda=GekkoAOTSdk::ProvePadAnalogModeCell({code,512});
   }
+  if(kind==SimpleHleKind::AiInit) {
+    if(const auto* code=memory_.Resolve(address,512))
+      devices_.ai_init_flag_sda=GekkoAOTSdk::ProveAiInitFlagCell({code,512});
+    std::fprintf(stderr,"GEKKOAOT_NATIVE_AI_INIT_FLAG_V397=1 pc=%08x sda=%d action=%s\n",address,
+                 devices_.ai_init_flag_sda?int(*devices_.ai_init_flag_sda):0,
+                 devices_.ai_init_flag_sda?"mirror-guest-flag":"unproven-native-only");
+  }
   if (kind == SimpleHleKind::SiSetXy) {
     if(const auto* code=memory_.Resolve(address,108)) {
       auto cell=GekkoAOTSdk::ProveSiPolicy({code,108});

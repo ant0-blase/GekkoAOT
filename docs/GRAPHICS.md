@@ -65,15 +65,17 @@ captures fall back to the original image for the pixels concerned.
 | Effect | Implementation |
 | --- | --- |
 | Ambient occlusion | View-space horizon sampling at half resolution on large outputs, separable bilateral blur, depth-aware upsample. Radii scale with each camera's near plane, so a game's coordinate units do not change the look. |
-| Contact shadows | Screen-space rays toward the light, rejecting the receiver's own texel and tangent plane. |
+| Contact shadows | Screen-space rays toward the light, rejecting the receiver's own texel and tangent plane. The strongest weighted blocker along the ray sets the shadow, with denser steps near the receiver. |
 | Fragment lighting | Draws that supply GX normals evaluate the game's own GX light and channel equations per fragment instead of per vertex. No light is added. |
 | Environment light | Relights receivers by a relative factor of sky and sun terms. Average exposure never changes, and a surface keeps at least 45 % of its original light. |
 | Sun cascades | Every eligible draw of a displayed pass is replayed into a depth atlas from the sun, with its real geometry, skinning, alpha test and cull mode. Practical log splits, texel snapping, 4×4 PCF, receiver-plane bias and blended transitions. The game's own blob shadows fade while cascades are active. |
 | Indirect light | One diffuse bounce gathered from visible receivers in the normal hemisphere. |
 | Reflections | Screen-space ray march with Schlick Fresnel, only on surfaces with GX reflection evidence (a sampled specular channel or a normal-based environment texture generator). |
 | Particle light | Additive and alpha-over particles become local lights. Sources are selected on the GPU (4 or 8 brightest), with radiance estimated from the TEV program and texture statistics. |
+| Light shafts | Bright pixels between each pixel and the sun's position on screen scatter toward the camera (16 jittered taps). Active with environment lighting; `godray_strength` 0–4, default 2. |
+| Atmospheric haze | Receivers fade toward the mean color of the top of the view by logarithmic depth between the near and far planes; `fog_strength` 0–3, default 1. |
 | Depth of field | Fixed focal plane relative to the lens, applied after composition; foreground and interface stay sharp. |
-| Surface detail | Generated normal, roughness and height maps, micro-detail, GGX sun highlights and grazing sky reflection on the receiver's share of each pixel. |
+| Surface detail | Generated normal, roughness and height maps, micro-detail, GGX sun highlights and grazing sky reflection on the receiver's share of each pixel. On a first-person weapon camera (the pass camera with the nearest near plane), unsaturated metal reflects in its own color with capped highlights and saturated wood gets a light varnish. |
 | Parallax occlusion | Apparent depth from the generated height map (up to 12 or 24 steps). |
 
 All effects use only what is on screen: off-screen or occluded surfaces
@@ -119,7 +121,10 @@ the quality. Values map to `texture_scale`, `texture_backend` and
 
 - Real-ESRGAN runs on a dedicated compute device and executor thread, in
   256-texel tiles with a 34-texel halo. The game keeps rendering while tiles
-  run. A CPU fallback exists and is logged.
+  run. A CPU fallback exists and is logged. Each convolution is an implicit
+  GEMM where a thread keeps 2 pixels x 16 channels in registers and a SIMD32
+  group shares its coefficients: a 324×324 tile takes about 160 ms on an Intel
+  Arc 140V, bit-identical to the previous kernel (`GEKKOAOT_SR_KERNEL=legacy`).
 - With backend 2, textures between 16 and 512 texels per side go through the
   network. Thin strips and font coverage masks use contour reconstruction, and
   limited-palette HUD art keeps its authored colors.

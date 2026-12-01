@@ -2524,6 +2524,20 @@ RunResult HostRuntime::Run(std::uint64_t dispatch_limit) {
       continue;
     }
 
+    // A soft reset that reboots into the same executable (XIII when a game
+    // starts: OSResetSystem -> apploader -> main.dol) enters the DOL entry a
+    // second time. The guest rebuilds its OS from scratch, so NativeOS must
+    // drop the host thread/queue/alarm state of the previous boot; otherwise
+    // the new main thread is lost from wait queues and the boot stalls.
+    if (cpu_.pc == loaded_dol_entry_point_ && loaded_dol_entry_point_ != 0u) {
+      if (dol_entry_entered_) {
+        native_os.Reset();
+        for (const auto& [address, kind] : os_hooks_) native_os.Register(kind, address);
+        std::fprintf(stderr, "GEKKOAOT_GUEST_REBOOT_V396=1 entry=%08x action=native-os-reset hooks=%zu\n",
+                     loaded_dol_entry_point_, os_hooks_.size());
+      }
+      dol_entry_entered_ = true;
+    }
     cpu_.downcount = 0;
     cpu_.external_read_count = 0;
     cpu_.external_write_count = 0;

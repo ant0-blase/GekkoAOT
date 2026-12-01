@@ -46,6 +46,30 @@ int main(){
   setenv("GEKKOAOT_USER_DIR",dir.c_str(),1);setenv("SDL_AUDIODRIVER","dummy",1);setenv("GEKKOAOT_NATIVE_HW_EXI","1",1);
 #endif
   auto r=std::make_unique<HostRuntime>();auto& cpu=r->Cpu();auto& mem=r->Memory();using K=SimpleHleKind;using T=HardwareTestAccess;
+  {
+    // A native AIInit keeps the guest __AI_init_flag coherent for a guest
+    // AICheckInit (lwz r3,D(r13); blr) that is not a native hook. Synthetic
+    // body with the SDK shape: guarded load first, one TRUE store last.
+    auto ai=std::make_unique<HostRuntime>();auto& m=ai->Memory();auto& c=ai->Cpu();
+    const std::array<std::uint32_t,11> body{
+        0x7c0802a6u,0x9421ffe8u,0x7c7e1b78u, // mflr r0; stwu r1,-24(r1); mr r30,r3
+        0x800da758u,0x2c000001u,0x41820010u, // lwz r0,-22696(r13); cmpwi r0,1; beq +16
+        0x806d9d18u,0x38000001u,0x900da758u, // lwz r3,-25320(r13); li r0,1; stw r0,-22696(r13)
+        0x38210018u,0x4e800020u};            // addi r1,r1,24; blr
+    const auto load=[&](const auto& words){for(unsigned i=0;i<words.size();++i)CHECK(m.Write32(0x80058000+4*i,words[i]));};
+    const auto prove=[&]{return GekkoAOTSdk::ProveAiInitFlagCell({m.Resolve(0x80058000,4*body.size()),4*body.size()});};
+    load(body);CHECK(prove()==std::int16_t(-22696));
+    auto changed=body;changed[7]=0x38000000u;load(changed);CHECK(!prove());   // stores FALSE
+    changed=body;std::swap(changed[3],changed[6]);load(changed);CHECK(!prove()); // other cell first
+    changed=body;changed[5]=0x4182fff0u;load(changed);CHECK(!prove());          // guard branches back
+    load(body);
+    ai->RegisterDeviceSupport("OSDisableScheduler",0x80030000);ai->RegisterDeviceSupport("OSEnableScheduler",0x80030100);
+    ai->RegisterSimpleHle(K::AiInit,0x80058000);
+    c.gpr[13]=0x80070000;std::uint32_t flag=0xffffffffu;
+    CHECK(m.Write32(0x80070000-22696,0));
+    CHECK(T::Call(*ai,K::AiInit,{0}));CHECK(m.Read32(0x80070000-22696,&flag)&&flag==1);
+    CHECK(T::Call(*ai,K::AiReset,{}));CHECK(m.Read32(0x80070000-22696,&flag)&&flag==0);
+  }
 #if defined(GEKKOAOT_NATIVE_SDL_INPUT)
   {
     // One SI response is consumed once, even when a game reads twice during

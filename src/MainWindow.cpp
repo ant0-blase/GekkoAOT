@@ -339,12 +339,15 @@ void MainWindow::buildUi()
 
     m_compileMode = new QComboBox(m_advancedPanel);
     m_compileMode->addItem("Full optimization (slowest compile, best performance)", "full");
-    m_compileMode->addItem("Balanced (no IR passes, optimized code generation)", "balanced");
-    m_compileMode->addItem("Fast start (fastest compile, code about 3x slower)", "fast");
+    m_compileMode->addItem("Balanced (no IR passes, optimized code generation, then full in background)", "balanced");
+    m_compileMode->addItem("Fast start (fastest compile, then full optimization in background)", "fast");
     m_compileMode->setToolTip(
         "How a game is compiled the first time. Medal of Honor: Frontline's main "
-        "executable: about 10 minutes, 5 minutes and under 1 minute. Each mode keeps "
-        "its own cache, so switching back does not recompile.");
+        "executable: about 10 minutes, 5 minutes and under 1 minute. Fast and Balanced "
+        "code is slower (Harry Potter and the Chamber of Secrets runs at 30 fps instead "
+        "of 60): after you quit, the full optimization is compiled in the background at "
+        "idle priority and used from the next launch. Starting a game pauses it. Each "
+        "mode keeps its own cache, so switching back does not recompile.");
 
     m_nativeOsCheck = new QCheckBox("Enable NativeOS SDK interception", m_advancedPanel);
     m_nativeOsCheck->setToolTip(
@@ -921,7 +924,7 @@ void MainWindow::loadSettings()
     m_graphicsExtras.gi_strength = qBound(0.0, s.value("graphics/gi_strength", double(m_graphicsExtras.gi_strength)).toDouble(), 2.0);
     m_graphicsExtras.ssr_strength = qBound(0.0, s.value("graphics/ssr_strength", double(m_graphicsExtras.ssr_strength)).toDouble(), 4.0);
 
-    for(const auto* key : {"particle_lights", "particle_light_strength", "particle_light_radius", "dof_quality", "dof_strength", "dof_focus", "texture_scale", "texture_quality", "texture_backend", "hd_budget_mib", "hd_cache_mib", "surface_detail", "surface_specular", "material_enhancement", "material_compare", "geometry_refinement", "displacement", "pom_quality", "material_normal_strength", "material_relief"})
+    for(const auto* key : {"particle_lights", "particle_light_strength", "particle_light_radius", "dof_quality", "dof_strength", "dof_focus", "godray_strength", "fog_strength", "texture_scale", "texture_quality", "texture_backend", "hd_budget_mib", "hd_cache_mib", "surface_detail", "surface_specular", "material_enhancement", "material_compare", "geometry_refinement", "displacement", "pom_quality", "material_normal_strength", "material_relief"})
         if(s.contains(QString("graphics/")+key))
             GekkoAOT::GX::ParseGraphicsSetting(m_graphicsExtras,key,s.value(QString("graphics/")+key).toString().toStdString());
 
@@ -1051,6 +1054,8 @@ void MainWindow::saveSettings() const
     s.setValue("graphics/dof_quality", m_graphicsExtras.dof_quality);
     s.setValue("graphics/dof_strength", m_graphicsExtras.dof_strength);
     s.setValue("graphics/dof_focus", m_graphicsExtras.dof_focus);
+    s.setValue("graphics/godray_strength", m_graphicsExtras.godray_strength);
+    s.setValue("graphics/fog_strength", m_graphicsExtras.fog_strength);
     s.setValue("graphics/ssr", m_graphicsExtras.ssr);
     s.setValue("graphics/gi_strength", m_graphicsExtras.gi_strength);
     s.setValue("graphics/ssr_strength", m_graphicsExtras.ssr_strength);

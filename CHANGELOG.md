@@ -10,6 +10,156 @@ Releases are prepared explicitly and published through the manual Release workfl
 
 ## [Unreleased]
 
+## [0.0.10] (2026-12-01)
+
+### Highlights
+
+- Tiered compilation: games started in Fast or Balanced mode switch to the
+  fully optimized build once it has been compiled in the background. Harry
+  Potter and the Chamber of Secrets goes from 30 to 60 fps in the Burrow.
+- Real-ESRGAN texture upscaling runs 2.4 times faster on the GPU with
+  bit-identical output.
+- New Enhanced Renderer effects: light shafts, atmospheric haze, metal and
+  varnish reflections on first-person weapons, and softer contact shadows.
+- Serious Sam: Next Encounter reaches gameplay and saves to the memory card.
+  Tony Hawk's Pro Skater 3, Tony Hawk's American Wasteland, 007: From Russia
+  with Love and XIII get further than before.
+- The module link no longer fails on systems whose open-file limit is 1024,
+  such as the Steam Deck.
+
+### Performance
+
+- Tiered compilation for the Fast and Balanced compile modes. Their code is
+  much slower than full optimization: Harry Potter and the Chamber of Secrets
+  ran at 30 fps instead of 60 in the Burrow (main thread 88% of a core
+  instead of 53%). After a session in these modes, `gekkoaotctl` compiles the
+  full optimization of the same game in the background (own session, idle
+  CPU and I/O priority, half the cores) and the next launch uses it as soon
+  as the main and side modules are complete. Starting any game or compile
+  stops the background build first, so it never competes with play; it later
+  resumes from the LLVM object cache. A build that failed is retried only
+  after GekkoAOT is updated. `GEKKOAOT_BACKGROUND_OPTIMIZE=0` disables it.
+  Linux and macOS for now.
+- The Enhanced renderer no longer creates its bind groups and texture views
+  every frame: they are cached per exact resource set and expire when unused,
+  so evicted pooled textures are still released. About 3 points of one core
+  less across the main and render threads at 60 fps.
+  `GEKKOAOT_ENHANCED_BINDGROUP_CACHE=0` restores the previous behaviour.
+- Texture upscaling with Real-ESRGAN (texture backend 2) runs 2.4 times
+  faster on the GPU: a new compute kernel keeps 2 pixels x 16 channels in
+  registers per thread and shares coefficients across each SIMD32 group. Its
+  output is bit-identical to the previous kernel (all 494 textures generated
+  for Harry Potter and the Chamber of Secrets compared byte for byte). On an
+  Intel Lunar Lake iGPU a 324x324 tile takes 160 ms instead of 380 ms, and
+  the 306 upscaled textures of the game's opening take 33 s of GPU time
+  instead of 67 s, which used to saturate the GPU during the first cutscene.
+  `GEKKOAOT_SR_KERNEL=legacy` selects the previous kernel;
+  `GEKKOAOT_SR_BENCH=1` times both once and compares their output.
+
+### Graphics
+
+- Light shafts (god rays): pixels brighter than the scene's midtones, on the
+  way from each pixel to the sun's position on screen, scatter toward the
+  camera. Active with environment lighting; strength 0–4, default 2
+  (`godray_strength`).
+- Atmospheric haze: distant receivers fade toward the colors at the top of
+  the view, by their logarithmic depth between the camera's near and far
+  planes. Strength 0–3, default 1 (`fog_strength`).
+- First-person weapon materials: on the pass camera with the nearest near
+  plane when a pass draws several cameras (the weapon view), unsaturated gun
+  metal reflects in its own albedo color with capped highlights, so steel
+  stays dark instead of turning white, and saturated wood gets a light
+  varnish. They use the surface specular setting.
+- Softer contact shadows: the strongest weighted blocker along the ray
+  instead of a binary first hit, with denser steps near the receiver and a
+  smooth fade at the far end.
+- The new settings are appended to the graphics settings structure, so a
+  runtime and launcher of different versions keep exchanging their common
+  prefix.
+
+### Compatibility
+
+- Serious Sam: Next Encounter: gameplay with saving. See Fixes.
+- Tony Hawk's Pro Skater 3: its custom DOL entry rewrites `bl main` in
+  `__start` before calling it. The recompiler now applies such constant text
+  stores before analysis. Reaches the menus.
+- Tony Hawk's American Wasteland: code linked into a data section at
+  `0x7fc00000` and run through the game's page table is compiled at its link
+  address. Reaches the intro cutscene.
+- 007: From Russia with Love: its self-unpacking LZSS executable is expanded
+  before compilation through a content-addressed overlay; the extracted DOL
+  is never modified. Cutscenes play.
+- XIII: the reserved GX wrap mode 3 is treated as clamp, as on hardware
+  (AuroraGX used to stop with a fatal error). Reaches the menus. NativeOS is
+  reset when a game reboots into its own executable.
+- F-Zero GX and Sonic Adventure DX assemble their main REL module at run time
+  from hidden disc data. The runner now captures the linked module as a
+  fixed-address DOL, `gekkoaotctl` compiles it and starts the game again (at
+  most twice).
+- REL modules whose text exceeds 2 GiB at IR level 0 are compiled again at IR
+  level 1 (Sonic Riders, Metal Gear Solid: The Twin Snakes).
+- 007: Nightfire: `OSCheckActiveThreads` is a native service under NativeOS.
+
+### Compilation
+
+- The module key hashes every DolRecomp patch and the native service
+  registry, so a recompiler fix or a new native service never reuses a module
+  built without it.
+- SDK intercept manifests are rebuilt when a native device service is added.
+
+### Launcher
+
+- Graphics: **God rays** and **Atmospheric haze** sliders.
+- The Fast and Balanced compile modes describe the background optimization.
+- Compile progress shows how many LLVM chunks are done, for example
+  `Compiling game · 4520/8550 chunks`, and the final link reads
+  `Finishing build` instead of a chunk count.
+
+### Fixes
+
+- Fixed the native module link failing with `ProcessFdQuotaExceeded` on games
+  that produce thousands of DolRecomp chunk objects when the shell's open-file
+  soft limit is 1024 (seen on Steam Deck). `gekkoaotctl` now raises its soft
+  `RLIMIT_NOFILE` to the hard limit before running CMake and the bundled Zig
+  linker, and warns with the remedy when the hard limit is still too low.
+- Fixed Serious Sam: Next Encounter crashing at startup. The native `AIInit`
+  did not set the game's own `__AI_init_flag`, so a game whose `AICheckInit`
+  remains game code saw the audio interface as uninitialized and abandoned
+  its sound system. The native `AIInit` and `AIReset` now keep that flag in
+  sync, at the address proven from the game's `AIInit`.
+- Fixed games freezing when they save to the memory card with a temporary
+  file that is renamed afterwards (Serious Sam: Next Encounter froze when a
+  new game started). `CARDRenameAsync` is now a native card service like
+  create, write and delete; the game's own rename only edited its copy of
+  the directory. Every game module is rebuilt once after updating.
+
+### Diagnostics
+
+- `GEKKOAOT_WATCH_ADDR=<address>` prints one guest word at each host
+  boundary report.
+- `GEKKOAOT_TRACE_DSP_CONTROL_WRITES=1` logs DSP control register writes.
+- `GEKKOAOT_GUEST_THREAD_DUMP` also prints the VI display interrupt
+  registers and the OS interrupt mask changes.
+- `GEKKOAOT_SR_BENCH=1` times the Real-ESRGAN kernels once on a 324×324 tile
+  and compares their output.
+
+### Upgrading
+
+- Every game is compiled again on its first launch after updating. With Fast
+  or Balanced, the full optimization is then compiled in the background after
+  you quit, and used from the following launch.
+
+### Known issues
+
+- Sonic Riders and Metal Gear Solid: The Twin Snakes still do not compile.
+- 007: Nightfire still crashes at boot.
+- F-Zero GX and Sonic Adventure DX crash after their captured module starts.
+- XIII freezes after Play is selected.
+- 007: From Russia with Love shows vertical stripes in some scenes.
+- Serious Sam: Next Encounter: small menu text is unreadable.
+- Background optimization is not available on Windows yet.
+- The issues listed for 0.0.9 that are not mentioned above remain open.
+
 ## [0.0.9] (2026-11-04)
 
 ### Highlights

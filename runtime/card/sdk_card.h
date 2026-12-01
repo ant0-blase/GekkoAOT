@@ -51,6 +51,9 @@ public:
   int Create(std::span<const std::uint8_t> name, std::uint32_t bytes,
              std::uint32_t time, Info &);
   int Delete(int file);
+  // CARDRenameAsync: rename one of this game's files, keeping its data.
+  int Rename(std::span<const std::uint8_t> from, std::span<const std::uint8_t> to,
+             std::uint32_t time);
   void SetTimestamp(int file, std::uint32_t seconds);
   int GetStatus(int file, std::span<std::uint8_t, 108>) const;
   int SetStatus(int file, std::span<const std::uint8_t, 108>);

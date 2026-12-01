@@ -26,6 +26,7 @@ test, the state keeps the furthest result and the note says so.
 
 | Game | Disc ID | State | Notes |
 | --- | --- | --- | --- |
+| 007: From Russia with Love | `GLZE69` | Cutscene | The self-unpacking executable runs since 0.0.10 and the opening cutscenes play. Some scenes show vertical stripes. |
 | Animaniacs: The Great Edgar Hunt | `GANE7U` | Gameplay | First level, from a new game and from a save. Level loading fixed in 0.0.8. |
 | Call of Duty: Finest Hour | `GCOE52` | Gameplay | Stalingrad, Volga crossing. |
 | Disney/Pixar Cars | `GKJE78` | Gameplay | Race in Radiator Springs. |
@@ -49,6 +50,7 @@ test, the state keeps the furthest result and the note says so.
 | Rayman 3: Hoodlum Havoc | `GRHE41` | Menu | Opening scene and profile creation. |
 | Resident Evil | `GBIE08` | Gameplay | Rooms and inventory; pre-rendered rooms shown in 4:3 since 0.0.8. |
 | Resident Evil 4 | `G4BE08` | Boots | Crashed in the opening in 0.0.7 (a REL module stored in an archive). The 0.0.8 extraction fix is not yet verified in game. |
+| Serious Sam: Next Encounter | `G3BE9G` | Gameplay | First level, with saving to the memory card. Startup crash and the freeze on the first save fixed after 0.0.9. Small menu text is unreadable. |
 | Shadow the Hedgehog | `GUPE8P` | Gameplay | First stage. Bloom seams in widescreen fixed in 0.0.8. |
 | Shrek 2 | `G3RE52` | Gameplay | Textures display correctly since 0.0.9 (user report). |
 | Spyro: A Hero's Tail | `G5SE7D` | Cutscene | Freezes during the first in-engine cutscene. |
@@ -64,7 +66,10 @@ test, the state keeps the furthest result and the note says so.
 | The Legend of Zelda: The Wind Waker | `GZLE01` | Menu | Title screen with NativeOS disabled (user report). With NativeOS enabled it halts a few seconds after boot. |
 | The Legend of Zelda: Twilight Princess | `GZ2E01` | Boots | Compiles since 0.0.8 (757 REL modules). Crashes after the health warning and the Nintendo logo. |
 | Tom Clancy's Ghost Recon 2 | `GGYE41` | Menu | Profile menus without an IPL ROM since 0.0.8; in-game reached by a user in 0.0.7. |
+| Tony Hawk's American Wasteland | `GWJE52` | Cutscene | Intro cutscene since 0.0.10 (code linked into a data section). |
+| Tony Hawk's Pro Skater 3 | `GT3E52` | Menu | Menus since 0.0.10 (custom DOL entry). |
 | Tony Hawk's Underground | `GTDE52` | Menu | Can freeze after the Neversoft logo while waiting for the GPU. |
+| XIII | `GX3E41` | Menu | Menus since 0.0.10. Freezes after Play is selected. |
 
 Campaigns are run with the [compatibility laboratory](TESTING.md#compatibility-laboratory).
 

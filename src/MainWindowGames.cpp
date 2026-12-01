@@ -407,6 +407,8 @@ bool MainWindow::writeFrontendConfig(QString* error) const
         << "dof_quality=" << m_graphicsExtras.dof_quality << "\n"
         << "dof_strength=" << m_graphicsExtras.dof_strength << "\n"
         << "dof_focus=" << m_graphicsExtras.dof_focus << "\n"
+        << "godray_strength=" << m_graphicsExtras.godray_strength << "\n"
+        << "fog_strength=" << m_graphicsExtras.fog_strength << "\n"
         << "ssr=" << m_graphicsExtras.ssr << "\n"
         << "ssr_strength=" << m_graphicsExtras.ssr_strength << "\n"
         << "texture_scale=" << m_graphicsExtras.texture_scale << "\n"

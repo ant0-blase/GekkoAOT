@@ -28,8 +28,10 @@ struct alignas(16) Params {
   std::array<float,4> gi{},ssr{},dof{},emission{},emission_style{};
   std::array<std::array<float,4>,64> emitters{},emitter_views{};
   std::array<std::array<float,4>,64> emitter_colors{};
+  // God ray strength, haze strength.
+  std::array<float,4> atmosphere{};
 };
-static_assert(sizeof(Params)==5664);
+static_assert(sizeof(Params)==5680);
 unsigned current_view_id() noexcept;
 // Start of one Aurora draw: the capture reason is classified once per draw.
 void begin_draw() noexcept;

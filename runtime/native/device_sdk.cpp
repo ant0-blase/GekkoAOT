@@ -76,7 +76,7 @@ bool HostRuntime::DispatchDeviceSdkNative(SimpleHleKind dynamic_kind,std::uint32
      else return DispatchDvdSdk(kind,address);}
   if ((kind >= SimpleHleKind::CardInit && kind <= SimpleHleKind::CardFormatAsync) ||
       kind == SimpleHleKind::CardGetSerial || kind == SimpleHleKind::CardGetUnique ||
-      kind == SimpleHleKind::CardCheckExAsync)
+      kind == SimpleHleKind::CardCheckExAsync || kind == SimpleHleKind::CardRenameAsync)
     {if constexpr(NativeKind>=0)return DispatchCardSdkNative<NativeKind>(kind,address);
      else return DispatchCardSdk(kind,address);}
   if (kind == SimpleHleKind::PadRead) {
@@ -327,6 +327,11 @@ bool HostRuntime::DispatchDeviceSdkNative(SimpleHleKind dynamic_kind,std::uint32
     const auto global = local ? old_global :
         kind == SimpleHleKind::OsMaskInterrupts ? old_global | a : old_global & ~a;
     const auto combined = global | (local ? a : old_local);
+    // Diagnostic (GEKKOAOT_GUEST_THREAD_DUMP): who masks/unmasks VI.
+    static const bool mask_trace = std::getenv("GEKKOAOT_GUEST_THREAD_DUMP") != nullptr;
+    if (mask_trace && ((old_global | old_local) ^ combined) & 0x40u)
+      std::fprintf(stderr, "GEKKOAOT_OS_MASK_TRACE_V396=1 kind=%u arg=%08x global=%08x->%08x local=%08x lr=%08x\n",
+                   static_cast<unsigned>(kind), a, old_global, global, local ? a : old_local, cpu_.lr);
     P32(masks, global);
     if (local) P32(masks + 4, a);
     std::uint32_t pi_mask = 0x40; // DSP owns its own source enables.
@@ -414,11 +419,18 @@ bool HostRuntime::DispatchDeviceSdkNative(SimpleHleKind dynamic_kind,std::uint32
         P32(masks,global);dsp_.SetSdkInterruptMask(global|U32(masks+4));
       }
     }
+    // The SDK sets __AI_init_flag last; a guest AICheckInit reads it.
+    if (devices_.ai_init_flag_sda)
+      if (auto* flag = memory_.Resolve(cpu_.gpr[13] + std::uint32_t(std::int32_t(*devices_.ai_init_flag_sda)), 4))
+        P32(flag, 1u);
     return finish();
   case SimpleHleKind::AiReset:
     if (!devices_.ai_owned)
       return false;
     devices_.ai_initialized = false;
+    if (devices_.ai_init_flag_sda)
+      if (auto* flag = memory_.Resolve(cpu_.gpr[13] + std::uint32_t(std::int32_t(*devices_.ai_init_flag_sda)), 4))
+        P32(flag, 0u);
     return finish();
   case SimpleHleKind::AiCheckInit:
     if (!devices_.ai_owned)
@@ -503,6 +515,21 @@ bool HostRuntime::DispatchDeviceSdkNative(SimpleHleKind dynamic_kind,std::uint32
     if (!scb)
       return false;
     return done(U32(scb + 0x4c));
+  case SimpleHleKind::OsCheckActiveThreads: {
+    // Debug SDK self-check: returns the number of threads on the active list
+    // and panics on any RunQueue inconsistency. NativeOS keeps ready threads
+    // in host queues, so the guest RunQueue checks do not hold (007:
+    // Nightfire stopped at boot). Count the list without the assertions.
+    std::uint32_t count = 0, thread = 0;
+    if (!memory_.Read32(0x800000dcu, &thread))
+      return false;
+    while (thread && count < 4096u) {
+      ++count;
+      if (!memory_.Read32(thread + 0x2fcu, &thread))
+        return false;
+    }
+    return done(count);
+  }
   case SimpleHleKind::OsCheckSram: {
     if (!scb)
       return false;

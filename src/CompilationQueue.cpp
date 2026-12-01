@@ -162,7 +162,12 @@ void CompilationQueue::readOutput(quint64 id, const QString& text)
         } else if (line.startsWith("GEKKOAOT_PIPELINE_LOCK_WAIT=")) {
             job.detail = "Waiting for shared toolchain or game cache";
         } else if (step.hasMatch()) {
-            job.detail = QString("Compiling AOT blocks · %1/%2").arg(step.captured(1), step.captured(2));
+            // Only LLVM chunk emission counts chunks; other Ninja steps
+            // (configure, C objects, the final link) keep a phase label.
+            if (line.contains("LLVM object"))
+                job.detail = QString("Compiling AOT blocks · %1/%2").arg(step.captured(1), step.captured(2));
+            else
+                job.detail = step.captured(3).startsWith("Linking") ? QString("Linking") : QString("Compiling AOT blocks");
             if (entry->secondaryTotal)
                 job.progress = qMax(job.progress, qBound(93, 93 + int((qint64(entry->secondaryIndex - 1) *
                     step.captured(2).toLongLong() + step.captured(1).toLongLong()) * 6 /

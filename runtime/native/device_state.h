@@ -37,6 +37,8 @@ struct DeviceState {
   std::FILE* console = nullptr;
   CPUState interrupted{};
   bool ai_initialized = false, ai_owned = false, audio_callback_active = false;
+  // Guest __AI_init_flag (r13-relative), proven from the guest AIInit body.
+  std::optional<std::int16_t> ai_init_flag_sda;
   std::uint32_t aid_callback = 0, ais_callback = 0, audio_stack = 0,
                 callback_stack = 0;
   unsigned callback_phase = 0;

@@ -1918,6 +1918,23 @@ void HostRuntime::ServicePerformanceMetrics(std::uint64_t hardware_cycles) {
   static const bool thread_dump = RuntimeEnvBool("GEKKOAOT_GUEST_THREAD_DUMP", false);
   static unsigned thread_dump_tick = 0u;
   if (thread_dump && ++thread_dump_tick % 5u == 0u) {
+    // VI display interrupt registers (VCT/HCT, mask bit 28, status bit 31):
+    // the SDK retrace handler skips its retrace count when DI2/DI3 is set.
+    std::uint64_t di[4]{};
+    for (unsigned i = 0u; i < 4u; ++i) vi_.Read(0xcc002030u + 4u * i, 4u, &di[i]);
+    std::fprintf(stderr, "GEKKOAOT_VI_DISPLAY_IRQ_V396=1 di0=%08llx di1=%08llx di2=%08llx di3=%08llx\n",
+                 static_cast<unsigned long long>(di[0]), static_cast<unsigned long long>(di[1]),
+                 static_cast<unsigned long long>(di[2]), static_cast<unsigned long long>(di[3]));
+    // Diagnostic: GEKKOAOT_WATCH_ADDR=0x8xxxxxxx prints one guest word.
+    static const std::uint32_t watch = [] {
+      const char* text = std::getenv("GEKKOAOT_WATCH_ADDR");
+      return text ? static_cast<std::uint32_t>(std::strtoul(text, nullptr, 16)) : 0u;
+    }();
+    if (watch) {
+      std::uint32_t word = 0u;
+      memory_.Read32(watch, &word);
+      std::fprintf(stderr, "GEKKOAOT_WATCH_V396=1 addr=%08x value=%08x\n", watch, word);
+    }
     std::uint32_t thread = 0u, current = 0u;
     memory_.Read32(0x800000E4u, &current);
     memory_.Read32(0x800000DCu, &thread);

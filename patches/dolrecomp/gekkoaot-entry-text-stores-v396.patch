@@ -1,0 +1,226 @@
+diff -ruN a/src/analysis/smc.c b/src/analysis/smc.c
+--- a/src/analysis/smc.c	2026-11-05 15:32:13.859829183 +0100
++++ b/src/analysis/smc.c	2026-11-05 15:59:18.844334055 +0100
+@@ -453,3 +453,87 @@
+     }
+ }
+ 
++
++static LoadedCodeSection* entry_store_section(LoadedCodeSection* sections,
++                                              u32 section_count, u32 address) {
++    for (u32 i = 0; i < section_count; i++) {
++        LoadedCodeSection* section = &sections[i];
++        if (section->embedded_data_mode != EMBEDDED_DATA_DOL || !section->data)
++            continue;
++        if (address >= section->address &&
++            (u64)address + 4u <= (u64)section->address + section->size)
++            return section;
++    }
++    return NULL;
++}
++
++static u32 entry_store_read(const LoadedCodeSection* section, u32 address) {
++    const u8* p = section->data + (address - section->address);
++    return ((u32)p[0] << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | p[3];
++}
++
++u32 smc_apply_entry_text_stores(LoadedCodeSection* sections, u32 section_count,
++                                u32 entry) {
++    KnownReg regs[32];
++    memset(regs, 0, sizeof(regs));
++    u32 patched = 0;
++
++    for (u32 n = 0; n < 64u; n++) {
++        u32 pc = entry + n * 4u;
++        LoadedCodeSection* here = entry_store_section(sections, section_count, pc);
++        if (!here)
++            break;
++        PPCInst inst = ppc_decode(entry_store_read(here, pc), pc);
++        if (inst.op == PPC_OP_UNKNOWN || inst.op == PPC_OP_B ||
++            inst.op == PPC_OP_BC || inst.op == PPC_OP_BCLR ||
++            inst.op == PPC_OP_BCCTR || inst.op == PPC_OP_SC ||
++            inst.op == PPC_OP_RFI)
++            break;
++
++        if (inst.op == PPC_OP_STW && regs[inst.rS].known) {
++            u32 ea = 0;
++            u32 segment = 0;
++            if (known_dform_ea(regs, &inst, &ea))
++                segment = ea & 0xe0000000u;
++            if ((segment == 0x80000000u || segment == 0xc0000000u) &&
++                (ea & 3u) == 0) {
++                u32 target = 0x80000000u | (ea & 0x01ffffffu);
++                LoadedCodeSection* section =
++                    entry_store_section(sections, section_count, target);
++                u32 value = regs[inst.rS].value;
++                if (section && ppc_decode(value, target).op != PPC_OP_UNKNOWN) {
++                    u32 offset = target - section->address;
++                    u32 before = entry_store_read(section, target);
++                    /* Sections point into the loaded container; give the
++                       patched one a private copy. It lives until exit. */
++                    u8* copy = (u8*)malloc(section->size);
++                    if (!copy)
++                        break;
++                    memcpy(copy, section->data, section->size);
++                    copy[offset + 0] = (u8)(value >> 24);
++                    copy[offset + 1] = (u8)(value >> 16);
++                    copy[offset + 2] = (u8)(value >> 8);
++                    copy[offset + 3] = (u8)value;
++                    section->data = copy;
++                    patched++;
++                    printf("GEKKOAOT_ENTRY_TEXT_STORE_V396=1 entry=0x%08X "
++                           "store=0x%08X target=0x%08X old=%08X new=%08X\n",
++                           entry, pc, target, before, value);
++                }
++            }
++        }
++
++        if ((inst.op == PPC_OP_ADD || inst.op == PPC_OP_SUBF) &&
++            regs[inst.rA].known && regs[inst.rB].known) {
++            u32 a = regs[inst.rA].value;
++            u32 b = regs[inst.rB].value;
++            set_reg(regs, inst.rD, inst.op == PPC_OP_ADD ? a + b : b - a);
++        } else if (inst.op == PPC_OP_OR && inst.rS == inst.rB &&
++                   regs[inst.rS].known) {
++            set_reg(regs, inst.rA, regs[inst.rS].value);
++        } else {
++            update_known_regs(regs, &inst);
++        }
++    }
++    return patched;
++}
+diff -ruN a/src/analysis/smc.h b/src/analysis/smc.h
+--- a/src/analysis/smc.h	2026-11-05 15:32:13.861104379 +0100
++++ b/src/analysis/smc.h	2026-11-05 15:59:18.844394653 +0100
+@@ -31,4 +31,14 @@
+ void analyze_smc_section(const LoadedCodeSection* sections, u32 section_count,
+                          const PPCInst* insts, u32 count, SMCAnalysis* smc);
+ 
++/* Boot-time text stores (v396). Some DOLs start at a custom entry that
++   rewrites an instruction of __start before calling it (Neversoft titles
++   replace `bl main` with a call to their static-constructor runner). The
++   original instruction never executes, so the stores are applied to the
++   decoded text before analysis. Only the straight-line prefix of the entry
++   function is evaluated: stw of a known value to a known text address,
++   before the first branch. Returns the number of words rewritten. */
++u32 smc_apply_entry_text_stores(LoadedCodeSection* sections, u32 section_count,
++                                u32 entry);
++
+ #endif
+diff -ruN a/src/app/pipeline.c b/src/app/pipeline.c
+--- a/src/app/pipeline.c	2026-11-05 15:32:13.862655556 +0100
++++ b/src/app/pipeline.c	2026-11-05 15:59:18.845644371 +0100
+@@ -1946,11 +1946,89 @@
+     return 1;
+ }
+ 
++/* v396: data sections linked at another address. Tony Hawk's American
++ * Wasteland keeps a block of routines in a data section linked at 0x7fc00000;
++ * the game copies it to MEM1 and executes it through its own page table, and
++ * text calls it with direct `bl 0x7fc0xxxx`. Those branches land outside
++ * every DOL section. For each data section, try page-aligned link bases that
++ * cover all such targets and accept the base under which every target sits on
++ * a function boundary (previous word is blr, an unconditional b, or padding).
++ * The section is then compiled a second time at its link address. */
++static int dol_address_in_image(const DOLFile* dol, u32 address) {
++    for (u32 i = 0; i < DOL_NUM_TEXT; i++) {
++        u32 b = dol->header.text_addresses[i], n = dol->header.text_sizes[i];
++        if (n && address >= b && (u64)address < (u64)b + n) return 1;
++    }
++    for (u32 i = 0; i < DOL_NUM_DATA; i++) {
++        u32 b = dol->header.data_addresses[i], n = dol->header.data_sizes[i];
++        if (n && address >= b && (u64)address < (u64)b + n) return 1;
++    }
++    u32 b = dol->header.bss_address, n = dol->header.bss_size;
++    return n && address >= b && (u64)address < (u64)b + n;
++}
++
++static int dol_find_relocated_data_code(const DOLFile* dol, u32* out_index,
++                                        u32* out_base) {
++    u32 targets[512];
++    u32 target_count = 0;
++    u32 low = 0xffffffffu, high = 0;
++    for (u32 t = 0; t < DOL_NUM_TEXT; t++) {
++        const u8* data = dol_get_text_section(dol, (int)t);
++        u32 size = dol->header.text_sizes[t];
++        u32 address = dol->header.text_addresses[t];
++        if (!data || !size) continue;
++        for (u32 offset = 0; offset + 4u <= size; offset += 4u) {
++            PPCInst inst = ppc_decode(read_be32(data + offset), address + offset);
++            if (inst.op != PPC_OP_B || (inst.raw & 2u)) continue;
++            u32 target = inst.branch_target;
++            if ((target & 3u) || dol_address_in_image(dol, target)) continue;
++            if (target >= 0x80000000u && target < 0x81800000u) continue;
++            u32 k = 0;
++            while (k < target_count && targets[k] != target) k++;
++            if (k < target_count) continue;
++            if (target_count == 512u) return 0;
++            targets[target_count++] = target;
++            if (target < low) low = target;
++            if (target > high) high = target;
++        }
++    }
++    if (target_count < 2u) return 0;
++    for (u32 d = 0; d < DOL_NUM_DATA; d++) {
++        const u8* data = dol_get_data_section(dol, (int)d);
++        u32 size = dol->header.data_sizes[d];
++        if (!data || size < 8u || (u64)high - low >= size) continue;
++        u32 first = (u32)(((u64)high + 4u > size ? (u64)high + 4u - size : 0) + 0xfffu) & ~0xfffu;
++        for (u32 base = first; base <= (low & ~0xfffu); base += 0x1000u) {
++            if ((u64)high + 4u > (u64)base + size) continue;
++            u32 boundaries = 0;
++            for (u32 k = 0; k < target_count; k++) {
++                u32 offset = targets[k] - base;
++                u32 word = read_be32(data + offset);
++                u32 prev = offset >= 4u ? read_be32(data + offset - 4u) : 0u;
++                if (ppc_decode(word, targets[k]).op == PPC_OP_UNKNOWN) break;
++                if (offset == 0u || prev == 0x4e800020u || prev == 0u ||
++                    ((prev >> 26) == 18u && (prev & 1u) == 0u))
++                    boundaries++;
++            }
++            if (boundaries == target_count) {
++                *out_index = d;
++                *out_base = base;
++                printf("GEKKOAOT_DOL_RELOCATED_DATA_CODE_V396=1 data=%u load=0x%08X "
++                       "link=0x%08X size=0x%X targets=%u\n",
++                       d, dol->header.data_addresses[d], base, size, target_count);
++                return 1;
++            }
++            if (base > 0xffffefffu) break;
++        }
++    }
++    return 0;
++}
++
+ int emit_dol_split(const DOLFile* dol, const char* output_path,
+                           DolRecompCPU cpu, u32 jobs, int local_chunks_dir,
+                           const DolRecompSymbolMap* symbols,
+                           const CliOptions* options) {
+-    LoadedCodeSection sections[DOL_NUM_TEXT + DOL_NUM_DATA];
++    LoadedCodeSection sections[DOL_NUM_TEXT + DOL_NUM_DATA + 1];
+     u32 section_count = 0;
+     u32 data_code_begin[DOL_NUM_DATA] = {0};
+ 
+@@ -2033,6 +2111,22 @@
+                section->size);
+     }
+ 
++    smc_apply_entry_text_stores(sections, section_count,
++                                dol->header.entry_point);
++
++    u32 relocated_index = 0, relocated_base = 0;
++    if (dol_find_relocated_data_code(dol, &relocated_index, &relocated_base)) {
++        LoadedCodeSection* section = &sections[section_count++];
++        section->label = "data-code-linked";
++        section->name = NULL;
++        section->data = dol_get_data_section(dol, (int)relocated_index);
++        section->index = relocated_index;
++        section->file_offset = dol->header.data_offsets[relocated_index];
++        section->address = relocated_base;
++        section->size = dol->header.data_sizes[relocated_index];
++        section->embedded_data_mode = EMBEDDED_DATA_DOL;
++    }
++
+     return emit_code_sections_split(sections, section_count, output_path, cpu,
+                                     dol->header.entry_point, jobs,
+                                     local_chunks_dir, symbols, options);

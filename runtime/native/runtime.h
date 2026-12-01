@@ -602,6 +602,7 @@ private:
   std::uint32_t cheat_reload_frames_ = 0;
   std::vector<GekkoAOTRange> loaded_dol_code_ranges_;
   std::uint32_t loaded_dol_entry_point_ = 0;
+  bool dol_entry_entered_ = false;
   CPUState cpu_{};
   ModuleLibrary module_;
   std::vector<std::unique_ptr<ModuleLibrary>> secondary_modules_;

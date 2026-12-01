@@ -1895,6 +1895,10 @@ int main(int argc,char** argv){
   CandidateVec found={0};
   if(is_dir(files))scan_tree(&found,files);
   if(!discover_apploader_reboot(&found,root,output))die("cannot stage apploader reboot executable");
+  // Linked modules captured at run time (runner.cpp, v396): fixed-address
+  // DOL images of code the disc does not expose as a REL/ELF/DOL file.
+  char captured[MAX_PATHBUF];path_join(captured,sizeof(captured),output,"runtime-captured");
+  if(is_dir(captured))scan_tree(&found,captured);
   qsort(found.v,found.n,sizeof(Candidate),cand_cmp);
   size_t relc=0,elfc=0,dolc=0;
   for(size_t i=0;i<found.n;i++){

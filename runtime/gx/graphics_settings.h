@@ -85,7 +85,11 @@ struct GraphicsSettings {
   float particle_light_radius = 2.f;
   // Remake look: the surface's own structure at finer scales, and highlights.
   float surface_detail = 0.f, surface_specular = 0.f;
+  // Light shafts from the sun and distance haze (0: off). Appended: older
+  // clients negotiate the prefix that ends before these fields.
+  float godray_strength = 2.f, fog_strength = 1.f;
 };
+inline constexpr std::uint32_t GraphicsSettingsPreAtmosphereSize = offsetof(GraphicsSettings, godray_strength);
 inline constexpr std::uint32_t GraphicsSettingsPreSurfaceSize = offsetof(GraphicsSettings, surface_detail);
 inline constexpr std::uint32_t GraphicsSettingsPreParticleRadiusSize = offsetof(GraphicsSettings, particle_light_radius);
 inline constexpr std::uint32_t GraphicsSettingsPreParticleLightsSize = offsetof(GraphicsSettings, particle_lights);
@@ -214,6 +218,8 @@ inline bool ParseGraphicsSetting(GraphicsSettings& s, std::string_view key,
   if (key == "particle_light_radius") return number(s.particle_light_radius, .5f, 6.f);
   if (key == "dof_quality") {if(v<0 || v>2 || std::floor(v)!=v)return false;s.dof_quality=std::uint32_t(v);return true;}
   if (key == "dof_strength") return number(s.dof_strength, 0, 1);
+  if (key == "godray_strength") return number(s.godray_strength, 0, 4);
+  if (key == "fog_strength") return number(s.fog_strength, 0, 3);
   if (key == "dof_focus") return number(s.dof_focus, 1, 500);
   if (key == "ssr_strength") return number(s.ssr_strength, 0, 4);
   if (key == "environment_strength") return number(s.environment_strength, 0, 1);
@@ -309,6 +315,7 @@ inline constexpr struct { const char* key; const char* env; } GraphicsEnvironmen
   {"particle_lights", "GEKKOAOT_PARTICLE_LIGHTS"}, {"particle_light_strength", "GEKKOAOT_PARTICLE_LIGHT_STRENGTH"},
   {"particle_light_radius", "GEKKOAOT_PARTICLE_LIGHT_RADIUS"},
   {"dof_quality", "GEKKOAOT_DOF_QUALITY"}, {"dof_strength", "GEKKOAOT_DOF_STRENGTH"}, {"dof_focus", "GEKKOAOT_DOF_FOCUS"},
+  {"godray_strength", "GEKKOAOT_GODRAY_STRENGTH"}, {"fog_strength", "GEKKOAOT_FOG_STRENGTH"},
   {"ssr", "GEKKOAOT_SSR"}, {"ssr_strength", "GEKKOAOT_SSR_STRENGTH"},
   {"fullscreen", "GEKKOAOT_FULLSCREEN"},
   {"render_width", "GEKKOAOT_RENDER_WIDTH"}, {"render_height", "GEKKOAOT_RENDER_HEIGHT"},

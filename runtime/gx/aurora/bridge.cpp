@@ -1588,7 +1588,7 @@ GEKKOAOT_GX_EXPORT bool gekkoaot_native_gx_get_graphics_state(
       bytes != GekkoAOT::GX::GraphicsSettingsPreMaterialSize &&
       bytes != GekkoAOT::GX::GraphicsSettingsPreCompareSize &&
       bytes != GekkoAOT::GX::GraphicsSettingsPreGeometrySize &&
-      bytes != GekkoAOT::GX::GraphicsSettingsPreTextureBackendSize && bytes != GekkoAOT::GX::GraphicsSettingsPreDisplacementSize && bytes != GekkoAOT::GX::GraphicsSettingsPreDofSize && bytes != GekkoAOT::GX::GraphicsSettingsPreParticleLightsSize && bytes != GekkoAOT::GX::GraphicsSettingsPreParticleRadiusSize && bytes != GekkoAOT::GX::GraphicsSettingsPreSurfaceSize)) return false;
+      bytes != GekkoAOT::GX::GraphicsSettingsPreTextureBackendSize && bytes != GekkoAOT::GX::GraphicsSettingsPreDisplacementSize && bytes != GekkoAOT::GX::GraphicsSettingsPreDofSize && bytes != GekkoAOT::GX::GraphicsSettingsPreParticleLightsSize && bytes != GekkoAOT::GX::GraphicsSettingsPreParticleRadiusSize && bytes != GekkoAOT::GX::GraphicsSettingsPreSurfaceSize && bytes != GekkoAOT::GX::GraphicsSettingsPreAtmosphereSize)) return false;
   // Match the size-negotiated setter. Old clients own only their ABI prefix;
   // assigning a full current struct would overwrite the following memory.
   std::memcpy(value, &g_video, bytes);
@@ -1611,7 +1611,7 @@ GEKKOAOT_GX_EXPORT bool gekkoaot_native_gx_apply_graphics_settings(
                             bytes!=GekkoAOT::GX::GraphicsSettingsPreMaterialSize &&
                             bytes!=GekkoAOT::GX::GraphicsSettingsPreCompareSize &&
                             bytes!=GekkoAOT::GX::GraphicsSettingsPreGeometrySize &&
-                            bytes!=GekkoAOT::GX::GraphicsSettingsPreTextureBackendSize && bytes!=GekkoAOT::GX::GraphicsSettingsPreDisplacementSize && bytes!=GekkoAOT::GX::GraphicsSettingsPreDofSize && bytes!=GekkoAOT::GX::GraphicsSettingsPreParticleLightsSize && bytes!=GekkoAOT::GX::GraphicsSettingsPreParticleRadiusSize && bytes!=GekkoAOT::GX::GraphicsSettingsPreSurfaceSize))
+                            bytes!=GekkoAOT::GX::GraphicsSettingsPreTextureBackendSize && bytes!=GekkoAOT::GX::GraphicsSettingsPreDisplacementSize && bytes!=GekkoAOT::GX::GraphicsSettingsPreDofSize && bytes!=GekkoAOT::GX::GraphicsSettingsPreParticleLightsSize && bytes!=GekkoAOT::GX::GraphicsSettingsPreParticleRadiusSize && bytes!=GekkoAOT::GX::GraphicsSettingsPreSurfaceSize && bytes!=GekkoAOT::GX::GraphicsSettingsPreAtmosphereSize))
     return false;
   auto next=g_video;
   std::memcpy(&next,value,bytes);
@@ -1624,6 +1624,8 @@ GEKKOAOT_GX_EXPORT bool gekkoaot_native_gx_apply_graphics_settings(
   if(!std::isfinite(next.particle_light_radius) || next.particle_light_radius<.5f || next.particle_light_radius>6.f)return false;
   if(next.dof_quality>2 || !std::isfinite(next.dof_strength) || next.dof_strength<0 || next.dof_strength>1 ||
      !std::isfinite(next.dof_focus) || next.dof_focus<1 || next.dof_focus>500)return false;
+  if(!std::isfinite(next.godray_strength) || next.godray_strength<0 || next.godray_strength>4 ||
+     !std::isfinite(next.fog_strength) || next.fog_strength<0 || next.fog_strength>3)return false;
   if(next.displacement>1 || next.texture_backend>2 || next.geometry_refinement>2 || next.material_compare>1 || next.material_enhancement>1 || next.pom_quality>2 || !std::isfinite(next.material_normal_strength) ||
      next.material_normal_strength<0 || next.material_normal_strength>2 || !std::isfinite(next.material_relief) ||
      next.material_relief<0 || next.material_relief>.05f ||

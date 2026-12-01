@@ -78,6 +78,7 @@ void HostRuntime::ResetDeviceServices() {
   devices_.callback_phase = 0;
   devices_.ai_initialized = devices_.ai_owned = devices_.audio_callback_active =
       false;
+  devices_.ai_init_flag_sda.reset();
   devices_.aid_callback = devices_.ais_callback = devices_.audio_stack =
       devices_.callback_stack = 0;
   devices_.disable_scheduler = devices_.enable_scheduler = 0;
@@ -425,6 +426,7 @@ bool HostRuntime::DispatchCardSdkNative(SimpleHleKind dynamic_kind,std::uint32_t
                      kind == SimpleHleKind::CardSetStatusAsync ||
                      kind == SimpleHleKind::CardCheckAsync ||
                      kind == SimpleHleKind::CardCheckExAsync ||
+                     kind == SimpleHleKind::CardRenameAsync ||
                      kind == SimpleHleKind::CardFormatAsync;
   std::uint32_t callback = 0;
   switch (kind) {
@@ -446,6 +448,7 @@ bool HostRuntime::DispatchCardSdkNative(SimpleHleKind dynamic_kind,std::uint32_t
     callback = c;
     break;
   case SimpleHleKind::CardSetStatusAsync:
+  case SimpleHleKind::CardRenameAsync:
     callback = e;
     break;
   case SimpleHleKind::CardFormatAsync:
@@ -578,6 +581,14 @@ bool HostRuntime::DispatchCardSdkNative(SimpleHleKind dynamic_kind,std::uint32_t
       file = i.file;
     }
     result = card.Delete(file);
+  } else if (kind == SimpleHleKind::CardRenameAsync) {
+    // Safe-save protocols write "~name", delete "name", then rename. A guest
+    // rename only edits the SDK work copy of the directory, so the native
+    // card kept "~name" and such games looped forever (Serious Sam: NE).
+    std::span<const std::uint8_t> from, to;
+    if (!get_name(b, from) || !get_name(c, to))
+      return false;
+    result = card.Rename(from, to, static_cast<std::uint32_t>(cpu_.timebase / 40500000u));
   } else if (kind == SimpleHleKind::CardGetStatus ||
              kind == SimpleHleKind::CardSetStatus ||
              kind == SimpleHleKind::CardSetStatusAsync) {

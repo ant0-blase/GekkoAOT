@@ -109,19 +109,19 @@ once, and later launches start from the cache.
 | Launcher | Qt 6 desktop and TV interfaces, `gekkoaotctl` controller |
 | Hosts | Windows x86-64 and Linux x86-64 |
 
-### What's new in 0.0.9
+### What's new in 0.0.10
 
-- Enhanced Renderer with Remastered and Remake presets: lighting, shadows,
-  reflections and materials added to any game whose scene can be captured.
-- Neural texture reconstruction with Real-ESRGAN on the GPU.
-- Full, Balanced and Fast compilation modes.
-- Lower CPU use: the Harry Potter and the Chamber of Secrets cutscene went
-  from 118 % to 54 % of one core, Star Fox Adventures with every effect on
-  from 4 to 37 fps.
-- Exact `lfs`/`stfs` in non-IEEE mode, which fixes the random crashes of
-  GoldenEye: Rogue Agent. Medal of Honor: Rising Sun now gets past its first
-  loading screen.
-- Experimental frame-rate unlock by geometry replay.
+- Tiered compilation: games started in Fast or Balanced mode switch to the
+  fully optimized build once it has been compiled in the background. Harry
+  Potter and the Chamber of Secrets goes from 30 to 60 fps in the Burrow.
+- Real-ESRGAN texture upscaling 2.4 times faster on the GPU, with
+  bit-identical output.
+- Light shafts, atmospheric haze, weapon metal reflections and softer contact
+  shadows in the Enhanced Renderer.
+- Serious Sam: Next Encounter reaches gameplay and saves. Tony Hawk's Pro
+  Skater 3, Tony Hawk's American Wasteland, 007: From Russia with Love and
+  XIII get further than before.
+- No more link failure on systems with a 1024 open-file limit (Steam Deck).
 
 The full list is in the [changelog](CHANGELOG.md).
 
@@ -492,6 +492,7 @@ image:
 | Sun and sky light, sun cascades | The game's directional light, or a configured sun on baked scenes |
 | Indirect light and reflections | The visible scene, on surfaces with GX reflection evidence |
 | Particle lights | Additive and alpha-over particles, on the GPU |
+| Light shafts and haze | The sun's position on screen and the colors at the top of the view |
 | Materials | Normals, roughness and height generated from each texture |
 | Textures | Real-ESRGAN or ESPCN reconstruction, cached on disk |
 
@@ -502,19 +503,19 @@ original look. Presets range from **Original** to **Remastered** and
 
 ## Compatibility
 
-38 titles are part of the regular test set. The table below summarizes the
+44 titles are part of the regular test set. The table below summarizes the
 furthest state reached in development testing; the
 [compatibility list](docs/COMPATIBILITY.md) has per-game notes and known issues.
 
 | State | Games |
 | --- | --- |
-| Gameplay | 22 |
-| Cutscene | 5 |
-| Menu | 8 |
+| Gameplay | 24 |
+| Cutscene | 7 |
+| Menu | 10 |
 | Boots | 2 |
 | Untested | 1 |
 
-Games that reach gameplay: Animaniacs: The Great Edgar Hunt, Call of Duty: Finest Hour, Disney/Pixar Cars, Driven, GoldenEye: Rogue Agent, Harry Potter and the Chamber of Secrets, Harry Potter and the Prisoner of Azkaban, Harry Potter and the Sorcerer's Stone, Killer7, Luigi's Mansion, Mario Kart: Double Dash!!, Medal of Honor: Frontline, Nintendo Developer Demo, Resident Evil, Shadow the Hedgehog, Star Fox Adventures, Super Mario Strikers, Super Mario Sunshine, Super Monkey Ball, Super Monkey Ball Adventure, Tales of Symphonia and Terminator 3: The Redemption.
+Games that reach gameplay: Animaniacs: The Great Edgar Hunt, Call of Duty: Finest Hour, Disney/Pixar Cars, Driven, GoldenEye: Rogue Agent, Harry Potter and the Chamber of Secrets, Harry Potter and the Prisoner of Azkaban, Harry Potter and the Sorcerer's Stone, Killer7, Luigi's Mansion, Mario Kart: Double Dash!!, Medal of Honor: Frontline, Nintendo Developer Demo, Resident Evil, Serious Sam: Next Encounter, Shadow the Hedgehog, Shrek 2, Star Fox Adventures, Super Mario Strikers, Super Mario Sunshine, Super Monkey Ball, Super Monkey Ball Adventure, Tales of Symphonia and Terminator 3: The Redemption.
 
 Results describe the tested scenes only. Later levels, transitions and
 features such as movies can still fail. A successful compilation is not
@@ -699,6 +700,14 @@ library's exception handlers, for example) still belongs to its image.
 
 Each mode has its own cache. Secondary executables get the same lowering and
 ThinLTO as the main DOL.
+
+Fast and Balanced are a first tier. After a session in one of them,
+`gekkoaotctl` compiles the Full build of the same game in the background, in
+its own session at idle CPU and I/O priority on half the cores, and the next
+launch uses it once the main and side modules are complete. Any launch or
+compile first stops the background build, which resumes later from the LLVM
+object cache. `GEKKOAOT_BACKGROUND_OPTIMIZE=0` turns it off; it is not
+available on Windows yet.
 
 ### Proof-gated code generation
 

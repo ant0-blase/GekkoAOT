@@ -114,6 +114,27 @@ int main(int argc, char** argv) {
   CHECK(a.Unmount() == 0);
   CHECK(a.Mount(&image) == 0);
   CHECK(a.Open(name, info) == -4);
+  {
+    // Safe-save rename "~save" -> "save": data and blocks follow the entry,
+    // both directory copies stay valid, SDK error codes for bad requests.
+    const std::array<std::uint8_t, 5> temp{'~', 's', 'a', 'v', 'e'};
+    Card::SdkCard::Info t;
+    CHECK(a.Create(temp, 8192, 1, t) == 0);CHECK(a.Submit());CHECK(a.Wait() == 0);
+    std::array<std::uint8_t, 8192> payload{}, back{};payload.fill(0x5a);
+    CHECK(a.Write(t, payload, 0) == 0);CHECK(a.Submit());CHECK(a.Wait() == 0);
+    CHECK(a.Rename(name, temp, 2) == -4);   // old name missing
+    CHECK(a.Rename(temp, name, 2) == 0);CHECK(a.Submit());CHECK(a.Wait() == 0);
+    CHECK(a.Open(temp, t) == -4);CHECK(a.Open(name, t) == 0);
+    CHECK(a.Read(t, back, 0) == 0);CHECK(back == payload);
+    CHECK(a.Check() == 0);CHECK(a.MetadataCopiesValid());
+    CHECK(a.Create(temp, 8192, 3, t) == 0);CHECK(a.Submit());CHECK(a.Wait() == 0);
+    CHECK(a.Rename(temp, name, 4) == -7);   // target exists
+    CHECK(a.Rename({}, name, 4) == -128);
+    for (const auto n : {std::span<const std::uint8_t>(name), std::span<const std::uint8_t>(temp)}) {
+      CHECK(a.Open(n, t) == 0);CHECK(a.Delete(t.file) == 0);CHECK(a.Submit());CHECK(a.Wait() == 0);
+    }
+    CHECK(a.FreeFiles() == 127);
+  }
   // Corrupt chains with otherwise-valid checksums must not be accepted or
   // repaired implicitly. Original bytes remain unchanged on failed mount.
   image.Image()[0x1fc] ^= 1;

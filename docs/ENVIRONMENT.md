@@ -8,7 +8,7 @@ switches for validated defaults; user-facing settings are described in
 [Graphics](GRAPHICS.md), [Launcher](LAUNCHER.md) and
 [Performance](OPTIMIZATIONS.md).
 
-479 variables.
+489 variables.
 
 ## Audio and DSP
 
@@ -18,6 +18,7 @@ switches for validated defaults; user-facing settings are described in
 | `GEKKOAOT_DSP_COEF` |  | `runtime/dsp/native/native_dsp_core.cpp` |
 | `GEKKOAOT_DSP_IROM` |  | `runtime/dsp/native/native_dsp_core.cpp` |
 | `GEKKOAOT_TRACE_DSP` |  | `runtime/dsp/native/native_dsp.cpp`, `runtime/dsp/native/native_jaudio_hle.cpp` |
+| `GEKKOAOT_TRACE_DSP_CONTROL_WRITES` |  | `runtime/dsp/native/native_dsp.cpp` |
 
 ## Controller and build tools
 
@@ -37,6 +38,8 @@ switches for validated defaults; user-facing settings are described in
 | `GEKKOAOT_AURORA_PIPELINE_BG_SLEEP_US` | `2000u` | `tools/gekkoaotctl.cpp` |
 | `GEKKOAOT_AURORA_PIPELINE_WARMUP_LIMIT` | `32u` | `tools/gekkoaotctl.cpp` |
 | `GEKKOAOT_BACKEND` | `llvm` | `tools/gekkoaotctl.cpp` |
+| `GEKKOAOT_BACKGROUND_OPTIMIZE` | `1` | `tools/gekkoaotctl.cpp` |
+| `GEKKOAOT_BACKGROUND_OPTIMIZE_CHILD` |  | `tools/gekkoaotctl.cpp` |
 | `GEKKOAOT_BUILD_DIR` |  | `tools/gekkoaotctl.cpp` |
 | `GEKKOAOT_CHEATS_FILE` | `cheats.txt` | `runtime/native/runner.cpp`, `tools/gekkoaotctl.cpp` |
 | `GEKKOAOT_CLANG` | `f` | `tools/gekkoaotctl.cpp` |
@@ -143,7 +146,7 @@ switches for validated defaults; user-facing settings are described in
 | `GEKKOAOT_SCALAR_FP_FASTPATH` | `1` | `tools/gekkoaotctl.cpp` |
 | `GEKKOAOT_SDK_SERVICE_CORPUS` | `true` | `runtime/native/sdk_autoresolver.cpp`, `src/BuildController.cpp`, `tools/gekkoaotctl.cpp` |
 | `GEKKOAOT_SECONDARY_FPSCR_STATUS` | `1` | `tools/secondary_build.c` |
-| `GEKKOAOT_SECONDARY_LLVM_IR_LEVEL` | `0` | `tools/secondary_build.c` |
+| `GEKKOAOT_SECONDARY_LLVM_IR_LEVEL` | `0` | `tools/gekkoaotctl.cpp`, `tools/secondary_build.c` |
 | `GEKKOAOT_SECONDARY_NATIVE_HARDWARE` | `1` | `tools/secondary_build.c` |
 | `GEKKOAOT_SECONDARY_NO_RESERVATIONS` | `0` | `tools/secondary_build.c` |
 | `GEKKOAOT_SECONDARY_PGO` | `0` | `tools/gekkoaotctl.cpp` |
@@ -192,6 +195,7 @@ switches for validated defaults; user-facing settings are described in
 | `GEKKOAOT_DOF_QUALITY` |  | `runtime/gx/graphics_settings.h` |
 | `GEKKOAOT_DOF_STRENGTH` |  | `runtime/gx/graphics_settings.h` |
 | `GEKKOAOT_EMBED_WINDOW` |  | `runtime/gx/aurora/bridge.cpp`, `runtime/gx/aurora/bridge_fifo.cpp` |
+| `GEKKOAOT_ENHANCED_BINDGROUP_CACHE` |  | `runtime/gx/aurora/enhanced_renderer.cpp` |
 | `GEKKOAOT_ENHANCED_CLASSIFY_MEMO` |  | `runtime/gx/aurora/enhanced_renderer.cpp` |
 | `GEKKOAOT_ENHANCED_COPY_ALIAS` |  | `runtime/gx/aurora/enhanced_renderer.cpp` |
 | `GEKKOAOT_ENHANCED_KEEP_RECEIVERS` |  | `runtime/gx/aurora/enhanced_renderer.cpp` |
@@ -201,6 +205,7 @@ switches for validated defaults; user-facing settings are described in
 | `GEKKOAOT_ENVIRONMENT_LIGHTING` |  | `runtime/gx/graphics_settings.h` |
 | `GEKKOAOT_ENVIRONMENT_STRENGTH` |  | `runtime/gx/graphics_settings.h` |
 | `GEKKOAOT_ENVIRONMENT_TRACE` |  | `runtime/gx/aurora/enhanced_renderer.cpp` |
+| `GEKKOAOT_FOG_STRENGTH` |  | `runtime/gx/graphics_settings.h` |
 | `GEKKOAOT_FOV_Y` |  | `runtime/gx/graphics_settings.h` |
 | `GEKKOAOT_FRAGMENT_LIGHTING` |  | `runtime/gx/graphics_settings.h` |
 | `GEKKOAOT_FRAME_INTERPOLATION` | `fa` | `runtime/gx/aurora/bridge_fifo.cpp`, `runtime/gx/graphics_settings.h`, `runtime/native/runtime.cpp` |
@@ -208,6 +213,7 @@ switches for validated defaults; user-facing settings are described in
 | `GEKKOAOT_GEOMETRY_REFINEMENT` |  | `runtime/gx/graphics_settings.h` |
 | `GEKKOAOT_GI` |  | `runtime/gx/graphics_settings.h` |
 | `GEKKOAOT_GI_STRENGTH` |  | `runtime/gx/graphics_settings.h` |
+| `GEKKOAOT_GODRAY_STRENGTH` |  | `runtime/gx/graphics_settings.h` |
 | `GEKKOAOT_GRAPHICS_BACKEND` |  | `runtime/gx/aurora/bridge.cpp` |
 | `GEKKOAOT_GX_ASYNC_COMMANDS` | `true` | `runtime/gx/host/host_bridge.cpp` |
 | `GEKKOAOT_GX_COHERENCY_BATCH` | `true` | `runtime/gx/host/host_bridge.cpp` |
@@ -336,6 +342,8 @@ switches for validated defaults; user-facing settings are described in
 | `GEKKOAOT_SHADOW_STRENGTH` |  | `runtime/gx/graphics_settings.h` |
 | `GEKKOAOT_SHADOW_THICKNESS` |  | `runtime/gx/graphics_settings.h` |
 | `GEKKOAOT_SKY_INTENSITY` |  | `runtime/gx/graphics_settings.h` |
+| `GEKKOAOT_SR_BENCH` |  | `runtime/gx/aurora/compact_sr_gpu.cpp` |
+| `GEKKOAOT_SR_KERNEL` |  | `runtime/gx/aurora/compact_sr_gpu.cpp` |
 | `GEKKOAOT_SR_MODEL_DIR` |  | `runtime/gx/aurora/hd_resources.cpp` |
 | `GEKKOAOT_SR_VALIDATE_REGION` |  | `runtime/gx/aurora/compact_sr_gpu.cpp` |
 | `GEKKOAOT_SSR` |  | `runtime/gx/graphics_settings.h` |
@@ -469,7 +477,7 @@ switches for validated defaults; user-facing settings are described in
 | `GEKKOAOT_FIXED_POINT_TRACE` | `fa` | `runtime/native/runtime_dispatch.cpp` |
 | `GEKKOAOT_FIXED_POINT_TRACE_PC` |  | `runtime/native/runtime_dispatch.cpp` |
 | `GEKKOAOT_GUEST_RATE_CEILING_PCT` | `0u` | `runtime/native/runtime_dispatch.cpp` |
-| `GEKKOAOT_GUEST_THREAD_DUMP` | `fa` | `runtime/native/runtime_cpu.cpp` |
+| `GEKKOAOT_GUEST_THREAD_DUMP` | `fa` | `runtime/native/device_sdk.cpp`, `runtime/native/runtime_cpu.cpp` |
 | `GEKKOAOT_GX_DIAG_GLYPH_ENTRY` |  | `runtime/native/runtime_dispatch.cpp` |
 | `GEKKOAOT_GX_DIAG_GLYPH_PC` |  | `runtime/native/runtime_memory.cpp` |
 | `GEKKOAOT_GX_DIAG_GLYPH_STATE` |  | `runtime/native/runtime_memory.cpp` |
@@ -510,6 +518,7 @@ switches for validated defaults; user-facing settings are described in
 | `GEKKOAOT_REL_GPR_TRACE` |  | `runtime/native/runtime_internal.h` |
 | `GEKKOAOT_REL_MAP_TRACE` | `0u` | `runtime/native/runtime_dispatch.cpp` |
 | `GEKKOAOT_REL_OWNER_CANONICAL_FIRST` | `true` | `runtime/native/runtime_dispatch.cpp` |
+| `GEKKOAOT_RUNTIME_CAPTURE_DIR` | `ca` | `runtime/native/runner.cpp` |
 | `GEKKOAOT_RUNTIME_PARALLEL` | `fa` | `runtime/native/runtime.cpp` |
 | `GEKKOAOT_RUNTIME_TSC` | `true` | `runtime/native/runtime_cpu.cpp` |
 | `GEKKOAOT_SAVE_ROOT` |  | `runtime/card/native_card.h` |
@@ -522,6 +531,7 @@ switches for validated defaults; user-facing settings are described in
 | `GEKKOAOT_TRACE_ZERO_PC` | `fa` | `runtime/native/runtime_dispatch.cpp` |
 | `GEKKOAOT_VFS_OVERLAY` |  | `runtime/native/native_vfs.cpp`, `runtime/native/runtime.cpp` |
 | `GEKKOAOT_VFS_ROOT` |  | `runtime/card/native_card.h`, `runtime/native/native_vfs.cpp`, `runtime/native/runtime.cpp` |
+| `GEKKOAOT_WATCH_ADDR` |  | `runtime/native/runtime_cpu.cpp` |
 | `GEKKOAOT_WATCH_ADDRS` |  | `runtime/native/runtime_dispatch.cpp` |
 | `GEKKOAOT_WGPIPE_INLINE` | `true` | `runtime/native/runtime_memory.cpp` |
 | `GEKKOAOT_WIDESCREEN_FRUSTUM` | `true` | `runtime/native/runtime.cpp` |

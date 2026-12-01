@@ -47,6 +47,42 @@ inline std::optional<std::int16_t> ProvePadAnalogModeCell(std::span<const std::u
   }
   return std::nullopt;
 }
+// AIInit returns early while __AI_init_flag is TRUE and sets it TRUE last.
+// A native AIInit must keep that guest cell coherent: AICheckInit is a
+// two-instruction small-data load that is often not admitted as a native
+// hook, and games test it right after AIInit (Serious Sam: Next Encounter
+// abandons its sound system constructor, then dereferences the unbuilt
+// object). Recover the r13-relative cell only from a guarded load
+// (lwz rX,D(r13); cmpwi rX,1; beq forward) that is the first small-data
+// access, and exactly one TRUE store (li rS,1; stw rS,D(r13)) before blr.
+inline std::optional<std::int16_t> ProveAiInitFlagCell(std::span<const std::uint8_t> code) {
+  std::optional<std::int16_t> cell;
+  bool stored=false;
+  std::uint32_t previous=0;
+  for(unsigned off=0;off+4<=code.size();off+=4){
+    const auto w=DeviceWord(code.data()+off);
+    const unsigned op=w>>26,rs=(w>>21)&31,ra=(w>>16)&31;
+    const auto d=std::int16_t(w&0xffffu);
+    if(w==0x4e800020u)return cell && stored ? cell : std::nullopt;
+    const bool small_data=ra==13 && op>=32 && op<=47;
+    if(!cell){
+      if(!small_data){previous=w;continue;}
+      if(op!=32 || off+12>code.size())return std::nullopt;
+      const auto compare=DeviceWord(code.data()+off+4),branch=DeviceWord(code.data()+off+8);
+      if(compare!=(0x2c000001u|(rs<<16)) || (branch&0xffdf0003u)!=0x41820000u ||
+         std::int16_t(branch&0xfffcu)<=0)
+        return std::nullopt;
+      cell=d;off+=8;previous=branch;continue;
+    }
+    if(small_data && d==*cell){
+      // Only the final TRUE store may touch the cell again.
+      if(op!=36 || stored || previous!=(0x38000001u|(rs<<21)))return std::nullopt;
+      stored=true;
+    }
+    previous=w;
+  }
+  return std::nullopt;
+}
 // Newer SDKs may inline CARDGetDiskID entirely. The public disk setter
 // independently proves both 0x110-byte slots and the actual shared NONE ID.
 inline constexpr WordProof kCardDiskSetterProof{"FHHFFFFFFFFFFF", 0x67cdfe0f64c996a8ull};

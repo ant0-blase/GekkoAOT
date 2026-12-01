@@ -639,7 +639,11 @@ void NativeDSP::WriteControl(std::uint16_t value) {
   if ((control_ & kDspHalt) != 0u) core_.SetRunning(false);
   if (TraceDsp()) {
     static unsigned logged_control_writes = 0;
-    if (logged_control_writes++ < 64u)
+    static const unsigned control_write_logs = [] {
+      const char* value = std::getenv("GEKKOAOT_TRACE_DSP_CONTROL_WRITES");
+      return value ? static_cast<unsigned>(std::strtoul(value, nullptr, 10)) : 64u;
+    }();
+    if (logged_control_writes++ < control_write_logs)
       std::fprintf(stderr, "GEKKOAOT_DSP_CONTROL_WRITE before=%04x value=%04x after=%04x pending=%u\n",
                    control_before, value, control_, InterruptPending() ? 1u : 0u);
   }
